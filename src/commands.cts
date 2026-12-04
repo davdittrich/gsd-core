@@ -1556,7 +1556,7 @@ function cmdEffortSyncOpencode(cwd: string, raw: boolean, dryRun: boolean, confi
 }
 
 /**
- * Detect the phase number for a commit from its `--files` path list.
+ * Detect the phase number for a commit from a declared path list (the caller chooses which lists).
  *
  * #2539: the extraction is anchored to the directory segment immediately under
  * `.planning/phases/` or `.planning/milestones/<version>-phases/`, then run
@@ -2036,6 +2036,11 @@ function stageDeclaredRemovals(cwd: string, removedDeclared: string[]): {
   return { removedEntries, removedPathspec, failures };
 }
 
+// The one owner of which paths a commit declares: --files plus --files-removed.
+function declaredPaths(files: string[] | undefined, filesRemoved: string[] | undefined): string[] {
+  return [...(files ?? []), ...(filesRemoved ?? [])];
+}
+
 /**
  * #6043 (ADR-4908 §3): a committing verb commits in the checkout the process
  * runs in. Returns the typed refusal when it cannot: not a git repository, or
@@ -2088,7 +2093,7 @@ function commitRefusal(
   const inside = (target: string, root: string): boolean => isContainedIn(norm(target), norm(root), { sep: '/' });
   const worktreeRoot = realOrSelf(path.resolve(ctx.worktreeRoot));
   const realCwd = realOrSelf(path.resolve(cwd));
-  const declared = [...(files ?? []), ...(filesRemoved ?? [])];
+  const declared = declaredPaths(files, filesRemoved);
   const targets = declared.length > 0 ? declared : ['.planning/'];
   // Lexical against the canonical cwd: a `.planning` symlink component is not followed.
   const resolveTarget = (t: string): string =>
@@ -2170,7 +2175,9 @@ function cmdCommit(ctx: ProjectContext, message: string | undefined, files: stri
   // `skipped: true` is explicit so agent prompts can match on a first-class
   // success signal rather than inferring "skip" from "committed is missing"
   // and improvising raw git fallbacks (#3678).
-  const commitDocsPolicy = commitDocsPolicyFor(ctx, config, files);
+  // A removal-only commit (--files-removed) still names its phase dir: resolve the tier from
+  // both lists.
+  const commitDocsPolicy = commitDocsPolicyFor(ctx, config, declaredPaths(files, filesRemoved));
   if (!commitDocsPolicy.resolved) {
     const result = {
       committed: false,
