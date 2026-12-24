@@ -391,7 +391,7 @@ For browser-backed UAT, use a configured browser MCP server. The current Open GS
 
 #### SUMMARY `coverage:` block
 
-A SUMMARY.md may carry an optional `coverage:` frontmatter block — a list of per-deliverable entries that joins requirements → tests → verification status:
+A phase SUMMARY that lists deliverables carries a `coverage:` frontmatter block (a quick task needs none) — a list of per-deliverable entries that joins requirements → tests → verification status:
 
 | Field | Description |
 |-------|-------------|
@@ -409,6 +409,8 @@ A deliverable is auto-passed **only** when `human_judgment: false`, its `verific
 ```bash
 node gsd-tools.cjs uat classify-coverage --summary .planning/phases/01-foundation/01-01-SUMMARY.md
 ```
+
+The JSON result also carries `missing_block`. It is `true` when the SUMMARY has no `coverage:` block and `## Accomplishments` lists at least one item outside code and comments.
 
 The SUMMARY path is required: `--summary <path>`, or `--file <path>` as an alias. When both are given `--summary` wins. The path must be inside the project root.
 
@@ -1288,8 +1290,13 @@ Archive accumulated phase directories from completed milestones, prune local bra
 
 **Retroactive quick-task archival (opt-in, #2142).** When `.planning/quick/` contains at least one directory, `/gsd-cleanup` additionally offers to sweep it: `Archive ALL {N} quick-task directories into v{X.Y} — {Milestone Name}? This buckets every remaining quick task into this ONE milestone; there is no way to split them per-milestone.` with options `Yes — archive quick tasks into v{X.Y}` / `Skip`. The target is the single most recent completed milestone (from `MILESTONES.md`) that does not yet have a `v{X.Y}-quick` archive directory. If `.planning/quick/` is empty, this step is not offered at all. Confirming calls the narrower `gsd-tools milestone archive-quick <version>` command — the same move/README-index/table-reset logic `/gsd-complete-milestone`'s `--archive-quick` uses, but without touching `ROADMAP.md`, `REQUIREMENTS.md`, `MILESTONES.md`, or milestone-completion guards, since `/gsd-cleanup` typically targets a milestone that is already closed. See [Archiving quick tasks](how-to/handle-quick-and-fast-tasks.md#archiving-quick-tasks) for the full walkthrough and the silent/failure cases.
 
+| Flag | Required | Description |
+|------|----------|-------------|
+| `--ws <name>` | No | Scope the run to a workstream; without it, the active one |
+
 ```bash
 /gsd-cleanup
+/gsd-cleanup --ws search                    # Scope to a workstream
 ```
 
 ---
