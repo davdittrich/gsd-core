@@ -678,6 +678,7 @@ const EXPECTED_REASON_OUTCOME_3912 = {
   config_defaults_write_failed: 'UNAVAILABLE',
   config_defaults_lock_unavailable: 'UNAVAILABLE',
   config_defaults_lock_release_failed: 'UNAVAILABLE',
+  lock_unavailable: 'UNAVAILABLE',
   sdk_fail_fast: 'INTERNAL',
   sdk_unknown_command: 'USAGE',
   sdk_missing_arg: 'USAGE',
