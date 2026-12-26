@@ -670,7 +670,7 @@ describe('regressions', () => {
       // #6399 adds STATE_PLANS_NO_LINE for `state begin-phase --plans` with nowhere to record the count: 36 -> 37.
       // #6530 adds QUICK_RESUME_NOT_FOUND and QUICK_RESUME_AMBIGUOUS for `init.quick --resume`: 37 -> 39.
       // #4863 adds the seven REVIEW_SCOPE_* refusals of review-scope select/carry/append: 39 -> 46.
-      // #5320 adds PLANS_BELOW_POSITION and AMBIGUOUS_PLAN_POSITION; #7517 adds LOCK_UNAVAILABLE: 46 -> 49.
+      // #5320 adds PLANS_BELOW_POSITION and AMBIGUOUS_PLAN_POSITION; #7517 adds LOCK_UNAVAILABLE.
       assert.strictEqual(seen.reasonCount, 49);
       assert.deepEqual(seen.keys, [
         'CONFIG_KEY_NOT_FOUND', 'CONFIG_NO_FILE', 'CONFIG_PARSE_FAILED', 'CONFIG_INVALID_KEY',
