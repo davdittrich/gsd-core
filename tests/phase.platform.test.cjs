@@ -886,7 +886,7 @@ describe('phase remove: summary files stop the delete (#7521)', () => {
     assertSeamExit(assert, runGit(['init', '-q'], { cwd: tmpDir }));
     const { excludeFromGit } = require('../gsd-core/bin/lib/git-info-exclude.cjs');
     for (const name of ['left ', 'left']) fs.writeFileSync(path.join(tmpDir, name), 'x\n');
-    assert.strictEqual(excludeFromGit(tmpDir, 'left '), true);
+    assert.strictEqual(excludeFromGit(tmpDir, tmpDir, 'left '), true);
     const listed = runGit(['ls-files', '--others', '--exclude-standard', '-z'], { cwd: tmpDir });
     assertSeamExit(assert, listed);
     const offered = listed.stdout.split('\0');

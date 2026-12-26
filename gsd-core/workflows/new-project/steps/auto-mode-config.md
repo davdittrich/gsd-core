@@ -182,7 +182,7 @@ gsd_run query config-new-project '{"mode":"yolo","granularity":"[selected]","par
 
 ```bash
 mkdir -p .planning
-gsd_run query commit "chore: add project config" --files "{config_path}"
+gsd_run query commit "chore: add project config" --files "{config_path}" "{config_gitignore_path}" "{project_gitignore_path}"
 ```
 
 **Persist auto-advance chain flag to config (survives context compaction):**

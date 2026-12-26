@@ -117,6 +117,7 @@ tests/effort-surface-axis.test.cjs	baseline (#6551)
 tests/effort-sync-installed-runtime.test.cjs	baseline (#6551)
 tests/emitted-attribution.test.cjs	baseline (#6551)
 tests/eslint-rules.test.cjs	baseline (#6551)
+tests/exclude-callers-parity.process.test.cjs	#5505: creates a symlinked exclude file and a symlinked .gitignore (needs privilege there, the case skips itself on EPERM)
 tests/execute-phase-completion-reconciliation.test.cjs	#7474: joins the tier: runs the shipped verdict and deletion-list blocks through bash against real linked worktrees; those cases carry the win32 skip
 tests/execute-phase-cross-block-state.test.cjs	baseline (#6551)
 tests/execute-phase-decimal-arithmetic.test.cjs	baseline (#6551)
@@ -150,6 +151,8 @@ tests/gemini-runtime-removed.test.cjs	baseline (#6551)
 tests/gen-emitted-baseline.process.test.cjs	#7252: real worker processes; win32 takes the non-detached worker spawn and reports the worker exit code across the process boundary
 tests/gen-install-manifest.test.cjs	#6052: planned paths are read as tokens; path.resolve adds a drive letter and backslashes on Windows
 tests/git-base-branch.test.cjs	baseline (#6551)
+tests/git-fixture-real-git.process.test.cjs	#5505: runs the real `git` binary through raw child processes
+tests/git-fixture.test.cjs	#5505: carries the win32 literals
 tests/git-head-tree.test.cjs	baseline (#6551)
 tests/git-layout-parity.process.test.cjs	baseline (#6551)
 tests/git-location-env-scrub.test.cjs	baseline (#6551)
@@ -177,6 +180,7 @@ tests/gsd-write-guard.test.cjs	baseline (#6551)
 tests/health-diagnostic-rules/config-validation.test.cjs	baseline (#6551)
 tests/health-diagnostic-rules/project-skills-budget.test.cjs	#5249: joins the tier: its symlinked-skill-directory case is real Windows signal (symlink creation needs privilege there and the case skips itself when it fails)
 tests/health-diagnostic-rules/worktree-health.test.cjs	baseline (#6551)
+tests/health-diagnostic-w035.process.test.cjs	#5505: runs the W035 remedy under a real `bash` (runHook interpreter)
 tests/held-query-executor-identity.test.cjs	baseline (#6551)
 tests/helpers-cleanup.test.cjs	baseline (#6551)
 tests/helpers-process-isolation.test.cjs	baseline (#6551)
@@ -408,6 +412,7 @@ tests/text-contracts.test.cjs	baseline (#6551)
 tests/timeout-evidence-from-ci.test.cjs	baseline (#6551)
 tests/timeout-evidence.test.cjs	baseline (#6551)
 tests/todos-workstream-scope.test.cjs	baseline (#6551)
+tests/tracked-state-json.process.test.cjs	#5505: runs real `git`, branches on process.platform and creates symlinks
 tests/uat-complete-session.test.cjs	baseline (#6551)
 tests/ui-auditor-screenshot-block.test.cjs	baseline (#6551)
 tests/ui-interaction-capture.test.cjs	baseline (#6551)
