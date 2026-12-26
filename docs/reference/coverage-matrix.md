@@ -137,7 +137,7 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | `check.predicate` | [CLI-TOOLS.md#check-commands](../CLI-TOOLS.md#check-commands) | Reference | 4/4 | — |
 | `check.prohibition-enforcement` | [CLI-TOOLS.md#check-commands](../CLI-TOOLS.md#check-commands) | Reference | 1/1 | — |
 | `check.tdd-red-evidence` | [CLI-TOOLS.md#check-commands](../CLI-TOOLS.md#check-commands) | Reference | n/a | — |
-| `check.tdd-review-checkpoint` | [CLI-TOOLS.md#check-commands](../CLI-TOOLS.md#check-commands) | Reference | n/a | — |
+| `check.tdd-review-checkpoint` | [CLI-TOOLS.md#tdd-review-checkpoint](../CLI-TOOLS.md#tdd-review-checkpoint) | Reference | n/a | — |
 | `check.ui-plan-gate` | [CLI-TOOLS.md#check-commands](../CLI-TOOLS.md#check-commands) | Reference | n/a | — |
 | `check.ui-safety-gate` | [CLI-TOOLS.md#check-commands](../CLI-TOOLS.md#check-commands) | Reference | n/a | — |
 | `check.verify-codebase-drift` | [CLI-TOOLS.md#check-commands](../CLI-TOOLS.md#check-commands) | Reference | n/a | — |
