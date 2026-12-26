@@ -17,7 +17,6 @@ const fc = require('fast-check');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { spawnSync } = require('child_process');
 const { createTempGitProject, createTempDir, cleanup, runGsdTools } = require('./helpers.cjs');
 const { gitOrThrow } = require('./helpers/git-fixture.cjs');
 const { runGit, runNode, requireExited, OUTCOME } = require('./helpers/process-seam.cjs');
