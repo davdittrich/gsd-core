@@ -294,6 +294,14 @@ describe('tdd-review-checkpoint: a failed commit lookup is unreadable, never "no
     assertUnreadable(review(repo, isLogOfPlan(2)).result, '03-02', 'git-timeout');
   });
 
+  test('[regression] a failed dependent lookup after a recorded RED names that plan', () => {
+    const repo = makeRepo({ plans: { '03-01-PLAN.md': tddPlan, '03-02-PLAN.md': dependentPlan } });
+    const audit = ['## TDD Audit', '', '| Test commit | Impl commit |', '|---|---|', '| `a1b2c3d` test(03-01): red | — |'].join('\n');
+    commit(repo, `${PHASE_DIR}/03-01-SUMMARY.md`, `chore: squash\n\n${audit}`);
+    commit(repo, 'src/a.js', 'feat(03-01): green');
+    assertUnreadable(review(repo, isLogOfPlan(2)).result, '03-02', 'git-timeout');
+  });
+
   test('[independence] a plan with its own ordered GREEN passes without looking its dependent up', () => {
     const repo = committedPlan();
     write(repo.dir, `${PHASE_DIR}/03-02-PLAN.md`, dependentPlan);
