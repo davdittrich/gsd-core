@@ -680,3 +680,17 @@ describe('#6498 listPackedFiles reads the tree instead of spawning npm', () => {
     }
   });
 });
+
+test('#5211 extractRequires reads path.join(__dirname, ...literals) and no other computed form', () => {
+  const source = [
+    "require(path.join(__dirname, '..', '..', 'a', 'b.cjs'));",
+    "require(path.join(__dirname, 'lib', 'c.js'));",
+    "require(path.resolve(__dirname, 'd'));",
+    "require(path.join(root, 'e'));",
+    'require(path.join(__dirname));',
+    'require(path.join(__dirname, name));',
+    "require(join(__dirname, 'f'));",
+    "require(other.join(__dirname, 'g'));",
+  ].join('\n');
+  assert.deepStrictEqual(extractRequires(source), ['../../a/b.cjs', './lib/c.js']);
+});

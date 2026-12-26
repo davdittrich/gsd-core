@@ -492,18 +492,7 @@ git add src/api/auth.ts
 git add src/types/user.ts
 ```
 
-**3. Commit type:**
-
-| Type       | When                                            |
-| ---------- | ----------------------------------------------- |
-| `feat`     | New feature, endpoint, component                |
-| `fix`      | Bug fix, error correction                       |
-| `test`     | Test-only changes (TDD RED)                     |
-| `refactor` | Code cleanup, no behavior change                |
-| `perf`     | Performance improvement, no behavior change     |
-| `docs`     | Documentation only                              |
-| `style`    | Formatting, whitespace, no logic change         |
-| `chore`    | Config, tooling, dependencies                   |
+**3. Commit type:** `feat`, `fix`, `test` (test-only, TDD RED), `refactor` (no behavior change), `perf`, `docs`, `style` (formatting only), `chore` (config, tooling, deps).
 
 **4. Commit:**
 
@@ -531,8 +520,9 @@ git commit -m "{type}({phase}-{plan}): {concise task description}
 
 - {key change 1}
 - {key change 2}
-"
+" -- ':(literal){step-2 path}'
 ```
+`--` commits only the listed paths: name every step-2 path (removed ones; both paths of a rename) as `':(literal){path}'` (`'` as `'\''`), and `git add` new files first.
 
 **5. Record hash:**
 - **Single-repo:** `TASK_COMMIT=$(git rev-parse --short HEAD)` — track for SUMMARY.
@@ -589,7 +579,7 @@ back, those deletions appear on the main branch, destroying prior-wave work (#20
   touching `refs/stash`:
 
   - **Move WIP off the working tree:** commit it to a throwaway branch you own
-    (e.g. `git checkout -b scratch-/<task>-wip && git add -A && git commit -m "chore(wip): scratch"`),
+    (e.g. `git checkout -b scratch-/<task>-wip && git add -A && git commit -m "chore(wip): scratch"   # gsd-scan-ignore: #5211 whole worktree`),
     then `git checkout <your-worktree-branch>` to return to your task. The
     throwaway branch lives in the per-worktree branch namespace and never
     collides with sibling worktrees.

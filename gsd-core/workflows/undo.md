@@ -557,19 +557,19 @@ After all reverts are staged successfully, create a single commit. The reason is
 For MODE=phase:
 ```bash
 REVERT_REASON=$(cat -- "$REASON_FILE"); rm -f -- "$REASON_FILE"
-git commit -m "revert(${TARGET_PHASE}): undo phase ${TARGET_PHASE} — ${REVERT_REASON}"
+git commit -m "revert(${TARGET_PHASE}): undo phase ${TARGET_PHASE} — ${REVERT_REASON}"  # gsd-scan-ignore: #5211 commits the staged git revert --no-commit result
 ```
 
 For MODE=plan:
 ```bash
 REVERT_REASON=$(cat -- "$REASON_FILE"); rm -f -- "$REASON_FILE"
-git commit -m "revert(${TARGET_PLAN}): undo plan ${TARGET_PLAN} — ${REVERT_REASON}"
+git commit -m "revert(${TARGET_PLAN}): undo plan ${TARGET_PLAN} — ${REVERT_REASON}"  # gsd-scan-ignore: #5211 commits the staged git revert --no-commit result
 ```
 
 For MODE=last:
 ```bash
 REVERT_REASON=$(cat -- "$REASON_FILE"); rm -f -- "$REASON_FILE"
-git commit -m "revert: undo ${N} selected commits — ${REVERT_REASON}"
+git commit -m "revert: undo ${N} selected commits — ${REVERT_REASON}"  # gsd-scan-ignore: #5211 commits the staged git revert --no-commit result
 ```
 </step>
 
