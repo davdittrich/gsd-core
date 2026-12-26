@@ -492,7 +492,7 @@ git add src/api/auth.ts
 git add src/types/user.ts
 ```
 
-**3. Commit type:** pick from the Commit Types table in `executor-examples.md` (included above).
+**3. Commit type:** `feat`, `fix`, `test` (TDD RED), `refactor` (no behavior change), `perf`, `docs`, `style` (formatting only), `chore` (config, tooling, deps).
 
 **4. Commit:**
 

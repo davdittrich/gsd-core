@@ -111,19 +111,6 @@ else.
   **What:** `fetchWithRetry` ignores the configured budget.
 ```
 
-## Commit Types
-
-| Type       | When                                            |
-| ---------- | ----------------------------------------------- |
-| `feat`     | New feature, endpoint, component                |
-| `fix`      | Bug fix, error correction                       |
-| `test`     | Test-only changes (TDD RED)                     |
-| `refactor` | Code cleanup, no behavior change                |
-| `perf`     | Performance improvement, no behavior change     |
-| `docs`     | Documentation only                              |
-| `style`    | Formatting, whitespace, no logic change         |
-| `chore`    | Config, tooling, dependencies                   |
-
 ## Checkpoint Examples
 
 ### Good checkpoint placement
