@@ -388,6 +388,8 @@ export function evaluateTddReviewCheckpoint(input: { ctx: ProjectContext; args: 
       if (looked.kind === 'unreadable') return unreadableCommits(phase, tddPlanFiles.length, id, looked.reason);
       // The carrier is no GREEN of its own RED. An unanswered ancestry keeps the credit, as for two live commits.
       if (greenFollowsRed(ctx, redCarriers, greenShas(looked.value).filter((g) => !redCarriers.includes(g))) !== false) liveAfterRecord.push(id);
+      // The plan itself passes: no dependent can change its row, so none is looked up.
+      if (liveAfterRecord[0] === planId) break;
     }
     const fromRecord = recordPass || liveAfterRecord.length > 0;
     const anyRed = red || redCarriers.length > 0;

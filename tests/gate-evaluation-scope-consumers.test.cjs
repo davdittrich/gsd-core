@@ -294,12 +294,25 @@ describe('tdd-review-checkpoint: a failed commit lookup is unreadable, never "no
     assertUnreadable(review(repo, isLogOfPlan(2)).result, '03-02', 'git-timeout');
   });
 
-  test('[regression] a failed dependent lookup after a recorded RED names that plan', () => {
+  /** Plan 03-01 with a recorded RED; its live GREEN lands before or after the commit that carries the record. */
+  function recordedRed(greenAfterRecord) {
     const repo = makeRepo({ plans: { '03-01-PLAN.md': tddPlan, '03-02-PLAN.md': dependentPlan } });
     const audit = ['## TDD Audit', '', '| Test commit | Impl commit |', '|---|---|', '| `a1b2c3d` test(03-01): red | — |'].join('\n');
+    const green = () => commit(repo, 'src/a.js', 'feat(03-01): green');
+    if (!greenAfterRecord) green();
     commit(repo, `${PHASE_DIR}/03-01-SUMMARY.md`, `chore: squash\n\n${audit}`);
-    commit(repo, 'src/a.js', 'feat(03-01): green');
-    assertUnreadable(review(repo, isLogOfPlan(2)).result, '03-02', 'git-timeout');
+    if (greenAfterRecord) green();
+    return repo;
+  }
+
+  test('[regression] a failed dependent lookup after a recorded RED names that plan', () => {
+    assertUnreadable(review(recordedRed(false), isLogOfPlan(2)).result, '03-02', 'git-timeout');
+  });
+
+  test('[regression] a recorded RED with the plan\'s own later GREEN passes without looking its dependent up', () => {
+    const { result, calls } = review(recordedRed(true), isLogOfPlan(2));
+    assert.equal(result.outcome, 'pass', JSON.stringify(result.payload));
+    assert.equal(calls.filter(isLogOfPlan(2)).length, 0);
   });
 
   test('[independence] a plan with its own ordered GREEN passes without looking its dependent up', () => {
