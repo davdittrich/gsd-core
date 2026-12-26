@@ -590,6 +590,7 @@ describe('#7474 binding forms (matrix T10-T13)', () => {
     assert.deepEqual(r7, []);
     assert.deepEqual(r4(loader(fence('_to() { "$@"; }'))), []);
     assert.deepEqual(r4(loader('')), ['gsd-core/workflows/a.md:1 _to']);
+    assert.deepEqual(r4({ [PART]: calls }), [`${PART}:4 _to`]);
   });
 
   test('T13: a part may hand a name on to the part it loads', () => {

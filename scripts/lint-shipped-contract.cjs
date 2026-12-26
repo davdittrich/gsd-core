@@ -185,7 +185,8 @@ function variablesOf(text) {
       for (const name of row.prose(source)) bind(row.fromCaller ? taken : bound, name, position(index + 1));
     }
   });
-  return { lines, bound, taken, reads, functions };
+  const calls = readings.flatMap((r) => r.calls);
+  return { lines, bound, taken, reads, functions, calls };
 }
 
 // What may stand between a load's verb and its path: "Read+execute", "read and
@@ -262,7 +263,11 @@ function checkVariables({ files, gsdFiles }) {
     });
   };
   for (const { file } of files) {
-    const { reads, taken } = of(file);
+    const { reads, taken, functions, calls } = of(file);
+    // With no loader nothing defines a function the file takes from the caller.
+    if (!loadersOf(file).length) {
+      for (const { name, line } of calls) if (taken.has(name) && !functions.has(name)) report(file, line, name, ', and nothing loads this part');
+    }
     // R8 owns ARGUMENTS; `has` treats it as bound.
     for (const read of reads) if (!has(file, read.name, read.at)) report(file, read.line, read.name);
     for (const [name] of taken) {
