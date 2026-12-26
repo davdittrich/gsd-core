@@ -17,7 +17,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { runNode, runGit, runHook, requireExited, assertSeamExit } = require('./helpers/process-seam.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
-const { createSkipUnless, platformSkip, skipUnless } = require('./helpers/bash-probe.cjs');
+const { createSkipUnless, platformSkip, skipIfNoShell, skipUnless } = require('./helpers/bash-probe.cjs');
 const { span, runBash } = require('./helpers/doc-bash-span.cjs');
 const { splitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
 const {
@@ -1569,7 +1569,8 @@ describe('#6916 — --auto stops on a re-review that did not replace REVIEW.md',
     });
   }
 
-  test('a first review runs under zsh with no pass archive (real zsh)', { skip: ZSH_SKIP }, (t) => {
+  test('a first review runs under zsh with no pass archive (real zsh)', { skip: BASH_SKIP }, (t) => {
+    if (skipIfNoShell(t, 'zsh')) return;
     const dir = createTempDir('gsd-6916-');
     t.after(() => cleanup(dir));
     fs.writeFileSync(path.join(dir, '01-REVIEW.md'), '---\nstatus: issues_found\n---\n');
