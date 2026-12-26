@@ -1496,7 +1496,7 @@ with it. Give it a value earlier in the same file, in one of these ways:
 | Assignment in a fence | `PLAN_ID=…`, `for f in …`, `read -r X`, `printf -v X …`, `${X:=…}` | None of these counts: an assignment inside `bash -c '…'`, the prefix of a command (`X=1 cmd`), `export X` or `readonly X` without a value. |
 | Key list | ``Parse from init JSON: `phase_dir`, `phase_number` as `PHASE_NUMBER`.`` | The line begins with `Parse`, `Extract` or `Use values from init:`. The list is its first sentence. Names are case-sensitive. |
 | Instruction | ``Set `PHASE` to the phase number.`` | Also `Bind` and `Store … as`, and an arrow followed by `` `NAME=…` `` or `` store as `NAME` ``. Outside fences only. Not after "Never" or "Do not". A backticked `NAME=value` alone binds nothing. |
-| From the caller (part files) | ``From the caller: `ITEM_COUNT`.`` | Every file that loads the part must give the value before the load. A part nothing loads cannot use this form. |
+| From the caller (part files) | ``From the caller: `ITEM_COUNT`.`` | Every file that loads the part must give the value before the load. A function the part calls and its loader defines is listed the same way. A part nothing loads cannot use this form. |
 
 A load is an `@` include, or the verb `read`, `load`, `follow`, `execute` or `run` directly before the
 path, on one line or wrapped over the lines of a paragraph. Only these may stand between them: "and",
@@ -1525,7 +1525,7 @@ to the next.
 
 | Reason | Fix |
 |---|---|
-| `disallowed_command` | Use a shell builtin, a function defined in a fence of the same file, or a command in the table. `find`, `timeout` and `gtimeout` are refused; see below. |
+| `disallowed_command` | Use a shell builtin, a function defined in a fence of the same file or listed `From the caller`, or a command in the table. `find`, `timeout` and `gtimeout` are refused; see below. |
 | `disallowed_flag` | Drop the flag the message names. `grep -P` has no engine on macOS; use `grep -E` or `sed -E`. |
 | `not_shell` | The line is a tool call such as `Agent(…)` or `Glob(…)`. Move it to a ` ```text ` fence and keep the condition under which it runs readable. |
 | `unparsed_shell` | Close the fence, quote or substitution. A fence that itself holds a fence needs four backticks on the outer one. |

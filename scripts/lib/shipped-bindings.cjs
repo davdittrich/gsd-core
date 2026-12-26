@@ -176,4 +176,4 @@ const OPTIONAL = Object.freeze({
   WINDSURF_CONFIG_DIR: 'the Windsurf configuration directory override',
 });
 
-module.exports = { AMBIENT, BINDING_FORMS, CANONICAL_FORMS, OPTIONAL };
+module.exports = { AMBIENT, BINDING_FORMS, CANONICAL_FORMS, OPTIONAL, callerNames };
