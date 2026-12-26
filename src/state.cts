@@ -249,6 +249,7 @@ import {
   stateCurrentPositionSlice,
   isSessionHeading,
   isSessionContinuityHeading,
+  recordedPhaseField,
   stateSessionSpan,
   sessionFieldScope,
   type OpenPhases,
@@ -3239,10 +3240,8 @@ function resolveStatePhase(fm: Record<string, unknown>, body: string, convention
  * parameter — never by pointing this at it and dropping the difference.
  */
 function resolveCurrentPhaseId(fm: Record<string, unknown>, body: string, convention?: string | null, directoryContext?: PhaseDirectoryContext): string | null {
-  const positionSection = sliceCurrentPositionSection(body);
-  const prosePhase =
-    positionSection !== null ? parseProsePhaseField(stateFieldValue(fm, positionSection, null, 'Phase').value, convention, directoryContext).phase : null;
-  return stateFieldValue(fm, body, 'current_phase', 'Current Phase').value ?? prosePhase;
+  const { value, prose } = recordedPhaseField(fm, body, sliceCurrentPositionSection(body));
+  return prose && value !== null ? parseProsePhaseField(value, convention, directoryContext).phase : value;
 }
 
 function parseProseLastActivityField(value: string | null): { date: string | null; description: string | null } {
@@ -8964,6 +8963,8 @@ function cmdStatePlannedPhase(ctx: ProjectContext, phaseNumber: string | number 
     phaseNumber: phaseNumber as string | number,
     phaseName: phaseName ?? null,
     planCount: planCount ?? null,
+    phaseIdConvention: resolvePhaseIdConvention(ctx),
+    directoryContext: phaseDirectoryOptions(ctx),
   };
   const deps: StateTransitionDeps = {
     clock: realClock,
@@ -9010,6 +9011,9 @@ function cmdStatePlannedPhase(ctx: ProjectContext, phaseNumber: string | number 
       }
     }
     const result = transitionCore(content, intent, deps);
+    // #5320: --plans cannot be recorded (no line to land on, or below the recorded plan position); exit before the write.
+    const refused = result.data?.['refused'] as { reason: typeof ERROR_REASON[keyof typeof ERROR_REASON]; message: string } | undefined;
+    if (refused) error(refused.message, refused.reason);
     precomputedUpdated = result.updated;
     const kept = result.data?.['current_phase_kept'];
     if (typeof kept === 'string') {
