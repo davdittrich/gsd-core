@@ -3199,6 +3199,8 @@ describe('#3861 round 1 — the counts mirror is asserted against the shipped sh
     const offenders = [];
     splitLines(step).forEach((line, i) => {
       if (/^\s*#/.test(line)) return;   // prose may name an unpinned form while explaining it
+      // The shared --ws line reads the arguments, not the review. agent-skills and plan-phase-workstream pin its bytes (#7474).
+      if (line.startsWith('GSD_WS=$(echo -E " $GSD_ARGS " ')) return;
       // Blank out the PINNED calls first, then anything left naming one of these tools is unpinned.
       // Deliberately NOT keyed on a leading `|`: every call is piped today, but a guard that only
       // sees pipes would wave through `awk '...' < "$f"` or `$(grep ...)`, and "correct for the
