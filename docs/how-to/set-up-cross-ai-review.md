@@ -44,7 +44,7 @@ gsd config-set review.default_reviewers '["codex","claude"]'
 
 For the full integration settings schema (API keys, model overrides per reviewer, local server host addresses), see [Configuration](../CONFIGURATION.md).
 
-If you need multiple independent reviewer voices from the same adapter, configure `review.reviewer_instances` and add those instance names to `review.default_reviewers`. Instance names run only through `review.default_reviewers`; they are not valid `/gsd-review` flags. See [Reviewer instances](../CONFIGURATION.md#reviewer-instances) for the schema.
+If you need multiple independent reviewer voices from the same adapter, configure `review.reviewer_instances` and add those instance names to `review.default_reviewers`. Instance names run only through `review.default_reviewers`; they are not valid `/gsd-review` flags. See [Reviewer instances](../CONFIGURATION.md#reviewer-instances-for-gsd-review-1517) for the schema.
 
 ---
 
@@ -87,6 +87,20 @@ If you run Ollama or LM Studio locally, they are included automatically with `--
 
 Configure the host addresses and model selection under `review.*` keys via `/gsd-config --integrations` if the defaults (`localhost:11434` / `localhost:1234`) do not apply.
 
+### Review only some of the phase's plans
+
+After gap-closure planning adds plans to a phase whose first plans already ran, review only the new ones:
+
+```bash
+/gsd-review --phase 3 --gaps               # gap-closure plans only
+/gsd-review --phase 3 --gaps --unexecuted  # gap-closure plans that have not run yet
+/gsd-review --phase 3 --plans 07,08        # named plans (full id 03-07, or 07)
+```
+
+Only the selected plans go into the prompt, so the reviewers do not spend their context on work that is already done. If an id matches no plan, or matches two, or a filter leaves no plan, the run stops before any reviewer starts and prints the phase's plan ids. Pick from that list and run again.
+
+A scoped run keeps the findings for the plans it did not review. `REVIEWS.md` gets this cycle's reviews first, then a `## Prior Review Cycles` section that holds the previous file verbatim, keeping the newest earlier cycles whose review text totals at most 1 MiB (older cycles are counted in one line and stay in git history), quoted as data about earlier cycles. A run with no scope flag reviews every plan and starts the file fresh.
+
 ---
 
 ## Read the review output
@@ -119,6 +133,8 @@ Once you have reviewed the output, replan incorporating the feedback:
 ```
 
 The planner reads `REVIEWS.md` and adjusts the plans to address the concerns before saving.
+
+After a scoped review, the current cycle's findings replace the prior-cycle findings for the plans it lists in `plans_reviewed`. For every other plan, the newest prior cycle that reviewed it still counts.
 
 ---
 

@@ -9,17 +9,16 @@
  * prints `fatal: not a git repository` on ITS stderr, and a child's stderr is inherited by the
  * parent unless the call pipes it — a write to file descriptor 2 that no `process.stderr.write`
  * spy can see. So the assertion runs the gate in a CHILD node process and captures that child's
- * real stderr, plus an in-process `process.stderr.write` spy. The verdict payload is the same as
- * before: the commit-message haystack is simply empty.
+ * real stderr, plus an in-process `process.stderr.write` spy. The verdict stays advisory, and its
+ * message says that the phase's commits could not be determined (#7317).
  */
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
-const { PROBE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const { createTempProject, cleanup } = require('./helpers.cjs');
+const { runNode, assertSeamExit, requireExited } = require('./helpers/process-seam.cjs');
 
 const GATE_PATH = path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'gate-decision-coverage-verify.cjs');
 const PROJECT_CONTEXT_PATH = path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs');
@@ -51,6 +50,8 @@ const EXPECTED_PAYLOAD = {
     '- **D-01** (uncategorized): Use PostgreSQL for the primary datastore layer',
     '',
     'This is a soft warning - verification status is unchanged.',
+    '',
+    "The phase's commits could not be determined (git-failed:rev-parse), so evidence in them was not seen.",
   ].join('\n'),
 };
 
@@ -63,13 +64,11 @@ describe('decision-coverage-verify on a non-git project directory', () => {
         const result = gate.evaluateDecisionCoverageVerify({ ctx: require(${JSON.stringify(PROJECT_CONTEXT_PATH)}).resolveProjectContext(${JSON.stringify(dir)}), args: [${JSON.stringify(PHASE)}, ${JSON.stringify(CONTEXT)}] });
         process.stdout.write(JSON.stringify(result));
       `;
-      const child = spawnSync(process.execPath, ['-e', code], {
-        encoding: 'utf-8',
-        timeout: PROBE_TIMEOUT_MS,
+      const child = runNode(['-e', code], {
         // Keep git from walking up into an enclosing repository: the project dir must be non-git.
         env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(fs.realpathSync(dir)) },
       });
-      assert.equal(child.status, 0, `child failed: ${child.stderr}`);
+      assertSeamExit(assert, child, 0, 'child failed');
       assert.equal(child.stderr, '', 'nothing on the child stderr (no `fatal: not a git repository`)');
       const result = JSON.parse(child.stdout);
       assert.equal(result.outcome, 'advisory');
@@ -106,11 +105,10 @@ describe('decision-coverage-verify on a non-git project directory', () => {
   test('control: the same `git log` with stderr inherited DOES print `not a git repository`, so the assertion can fail', () => {
     const dir = nonGitProject();
     try {
-      const child = spawnSync(
-        process.execPath,
+      const child = requireExited(runNode(
         ['-e', `require('node:child_process').execFileSync('git', ['log', '-n', '1'], { cwd: ${JSON.stringify(dir)}, encoding: 'utf-8' })`],
-        { encoding: 'utf-8', timeout: PROBE_TIMEOUT_MS, env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(fs.realpathSync(dir)) } },
-      );
+        { env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(fs.realpathSync(dir)) } },
+      ), 'control child');
       assert.match(child.stderr, /not a git repository/i);
     } finally {
       cleanup(dir);

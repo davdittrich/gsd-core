@@ -11,16 +11,18 @@ names.
 
 When verify-work resumes after `/gsd:execute-phase --gaps-only`, the UAT `## Gaps` entries still read `status: failed` even though their fix plans have executed. Without reconciliation verify-work re-diagnoses them as fresh blockers and spawns new gap plans — losing the verification state. This step closes the loop.
 
+A plan **has a completion record** when its SUMMARY exists and is not `status: blocked`. Ask `gsd_run query phase-plan-index "${PHASE_ARG}" ${GSD_WS:+--ws=${GSD_WS##* }}`: the plan's entry in `plans` has `has_summary: true`. A retired (`status: superseded`) plan has no entry: read its `*-SUMMARY.md` for it. When the call fails or returns an `error`, the state is unknown: stop, say why and resolve nothing.
+
 Read the UAT `## Gaps` section and the phase dir `*-PLAN.md` frontmatter. For each gap with `status: failed`:
 1. Find a `*-PLAN.md` whose frontmatter `gap_ids` includes the gap's `gap_id` (`G-{phase}-{N}`).
-2. If such a plan exists AND has a matching `*-SUMMARY.md` in the phase dir (the plan was executed by `--gaps-only`), the gap is **resolved** — update its YAML in place:
+2. If such a plan exists AND has a completion record (the plan was executed by `--gaps-only`), the gap is **resolved** — update its YAML in place:
    ```yaml
    - gap_id: G-{phase}-{N}
      status: resolved        # was: failed
      resolved_by: {plan basename}
      resolved_at: {today}
    ```
-3. If no plan references the `gap_id`, or the plan has no SUMMARY, leave the gap `status: failed` (still open).
+3. If no plan references the `gap_id`, or the plan has no completion record, leave the gap `status: failed` (still open).
 
 Read plan frontmatter directly in-context — do not pipe it through a shell parser. After reconciliation, announce:
 ```
@@ -104,6 +106,7 @@ Agent(
 <planning_context>
 
 **Phase:** {phase_number}
+**Workstream option:** `GSD_WS="{GSD_WS}"`
 **Mode:** gap_closure
 
 <required_reading>
@@ -131,7 +134,7 @@ gap_closure: true
 gap_ids: [G-{phase}-{N}, ...]   # the ## Gaps gap_id values this plan fixes
 ---
 ```
-This lets `/gsd:verify-work` reconcile resolved gaps on resume (a gap whose plan has a matching `*-SUMMARY.md` is marked `status: resolved`, not re-diagnosed as a fresh blocker).
+This lets `/gsd:verify-work` reconcile resolved gaps on resume (a gap whose plan has a completion record is marked `status: resolved`, not re-diagnosed as a fresh blocker).
 </downstream_consumer>
 """,
   subagent_type="gsd-planner",
@@ -167,10 +170,14 @@ Agent(
 <verification_context>
 
 **Phase:** {phase_number}
+**Workstream option:** `GSD_WS="{GSD_WS}"`
 **Phase Goal:** Close diagnosed gaps from UAT
+**Scope:** Gap-closure plans. Dimension 11 (research resolution) applies: an open RESEARCH.md question blocks these plans too.
 
 <required_reading>
 - {phase_dir}/*-PLAN.md (Plans to verify)
+- {phase_dir}/*CONTEXT.md (User decisions, if it exists)
+- {phase_dir}/*RESEARCH.md (Research, if it exists)
 </required_reading>
 
 ${AGENT_SKILLS_CHECKER}
@@ -199,7 +206,16 @@ The full conflict-handling contract (non-binding `fix_hint`, the BEFORE-editing 
 re-check, `## REVISION_CONFLICT` routing, the same-property/THIRD-conflict stall bound, and the
 max-iteration escalation) is stated verbatim in the spine — a pre-existing drift guard
 (`tests/revision-remediation-binding.test.cjs`, #3771) pins it there across every revision
-orchestrator in the repo. This section adds only the surrounding `Agent()` scaffolding:
+orchestrator in the repo. This section adds the surrounding `Agent()` scaffolding.
+
+A `research_resolution` conflict is ruled on here, by the user running verify-work. The Resolve step in
+`gsd-core/references/revision-loop.md` gives the form each answer is recorded in and the commit; its
+`{context_path}` is the `context_path` that `gsd_run query init.phase-op ${GSD_WS:+--ws=${GSD_WS##* }} "{phase}"`
+returns. The re-spawned planner cites the new `D-NN` in RESEARCH.md. If the user leaves the loop
+instead, name the command, leave the fix plans on disk, print `PLANNING STOPPED: research questions
+need a user ruling` and stop before `present_ready`: `/gsd:manager` and the `/gsd:progress --next
+--auto` chain read that line and do not execute the fix plans.
+
 
 ```
 Agent(
@@ -207,10 +223,13 @@ Agent(
 <revision_context>
 
 **Phase:** {phase_number}
+**Workstream option:** `GSD_WS="{GSD_WS}"`
 **Mode:** revision
 
 <required_reading>
 - {phase_dir}/*-PLAN.md (Existing plans)
+- {phase_dir}/*CONTEXT.md (User decisions, if it exists)
+- {phase_dir}/*RESEARCH.md (Research, if it exists)
 </required_reading>
 
 ${AGENT_SKILLS_PLANNER}
@@ -250,12 +269,13 @@ resolution only when its `## Gaps` entry (matched by `test:`) has ALL of:
 - a non-empty `resolved_by`;
 - `resolved_by`, as a bare basename (no path separators), names a `*-PLAN.md` file that exists in
   this phase directory;
-- that plan has a matching `*-SUMMARY.md` sibling in the same directory (proof it actually ran).
+- that plan has a completion record as § 1 defines it. A retired (`status: superseded`) plan counts too
+  when its SUMMARY is not `status: blocked`.
 
 This is the EXACT criterion `phase uat-passed` uses (`src/uat-predicate.cts`'s
-`isTestGapResolved`) — apply it the same way here, by reading the phase directory's files
-directly, not by trusting the Gaps entry's own text alone. A `status: resolved` entry whose
-`resolved_by` names no such plan (missing, wrong suffix, or no matching SUMMARY) does NOT count as
+`isTestGapResolved`) — apply it the same way here, from the phase directory and that call,
+not by trusting the Gaps entry's own text alone. A `status: resolved` entry whose
+`resolved_by` names no such plan (missing, wrong suffix, or no completion record) does NOT count as
 a verified resolution — the test stays in `unresolved_issues` and still routes to
 `diagnose_issues`, exactly as an unresolved issue always has. If a test has more than one `## Gaps`
 entry (a later regression re-opens the same test number with a fresh `gap_id`, per § 1), it only
@@ -267,4 +287,20 @@ alongside `pending_count`/`blocked_count`/`skipped_no_reason`, and its issues-ro
 (`diagnose_issues` vs. proceeding toward promotion) reads `unresolved_issues`, not the raw
 `issues` count from `## Summary`. The raw `issues` count is unchanged and still drives the
 presented summary numbers.
-```
+
+## § 5 — severity_inference (severity from the user's words)
+
+<severity_inference>
+**Infer severity from user's natural language:**
+
+| User says | Infer |
+|-----------|-------|
+| "crashes", "error", "exception", "fails completely" | blocker |
+| "doesn't work", "nothing happens", "wrong behavior" | major |
+| "works but...", "slow", "weird", "minor issue" | minor |
+| "color", "spacing", "alignment", "looks off" | cosmetic |
+
+Default to **major** if unclear. User can correct if needed.
+
+**Never ask "how severe is this?"** - just infer and move on.
+</severity_inference>

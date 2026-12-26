@@ -127,6 +127,8 @@ export default tseslint.config(
       'node_modules/**',
       '**/dist/**',
       '.worktrees/**',
+      // #5019: the harness's deliberately buggy fixture stays unlinted.
+      'docs/issueevidence/5019-reviewer-hop-harness/lib/fixture/**',
       '.claude/**',
       'coverage/**',
       // #4141: Stryker's sandbox (tempDirName in stryker.config.mjs, also gitignored
@@ -141,6 +143,9 @@ export default tseslint.config(
       'gsd-core/bin/lib/settings-jsonc.cjs',
       'gsd-core/bin/lib/claude-orchestration.cjs',
       'gsd-core/bin/lib/claude-orchestration-command-router.cjs',
+      // #6208: tsc-generated — lint src/claude-settings-sources.cts and src/session-advisor.cts.
+      'gsd-core/bin/lib/claude-settings-sources.cjs',
+      'gsd-core/bin/lib/session-advisor.cjs',
       'gsd-core/bin/lib/semver-compare.cjs',
       'gsd-core/bin/lib/host-integration.cjs',
       'gsd-core/bin/lib/host-runtime-detection.cjs',
@@ -191,6 +196,7 @@ export default tseslint.config(
       'gsd-core/bin/lib/gate-config.cjs',
       'gsd-core/bin/lib/gate-decision-coverage-plan.cjs',
       'gsd-core/bin/lib/gate-decision-coverage-verify.cjs',
+      'gsd-core/bin/lib/gate-decision-format.cjs',
       // #5164 (epic #5056 Phase 7): the evaluation-scope resolver, a gate support module.
       'gsd-core/bin/lib/gate-evaluation-scope.cjs',
       // #5170 (epic #5056 Phase 8): typed gate evidence and the verdict-to-exit mapping.
@@ -231,6 +237,8 @@ export default tseslint.config(
       'gsd-core/bin/lib/criterion-replay.cjs', // #4310: tsc-generated — lint the src/criterion-replay.cts source.
       // #5705: tsc-generated — lint the src/milestone-release-tags.cts source.
       'gsd-core/bin/lib/milestone-release-tags.cjs',
+      // #6724: tsc-generated — lint the src/milestone-next-step.cts source.
+      'gsd-core/bin/lib/milestone-next-step.cjs',
       // #4145: tsc-generated runtime artifact — lint the src/pristine-baseline.cts source.
       'gsd-core/bin/lib/pristine-baseline.cjs',
       'gsd-core/bin/lib/ui-consideration-probe.cjs',
@@ -384,6 +392,8 @@ export default tseslint.config(
       'gsd-core/bin/lib/command-roster.cjs',
       'gsd-core/bin/lib/runtime-artifact-conversion.cjs',
       'gsd-core/bin/lib/runtime-artifact-install-plan.cjs',
+      // #7472: tsc-generated runtime artifact — lint src/install-file-plan.cts, not this.
+      'gsd-core/bin/lib/install-file-plan.cjs',
       'gsd-core/bin/lib/runtime-artifact-layout.cjs',
       'gsd-core/bin/lib/install-scope.cjs',
       'gsd-core/bin/lib/installed-surface-resolver.cjs',
@@ -413,6 +423,12 @@ export default tseslint.config(
       // sources, not these emitted .cjs files.
       'gsd-core/bin/lib/quick-batch-dispatch.cjs',
       'gsd-core/bin/lib/quick-batch-command-router.cjs',
+      // #6530: tsc-generated runtime artifact — lint the src/quick-resume.cts source, not this.
+      'gsd-core/bin/lib/quick-resume.cjs',
+      // #4863: tsc-generated runtime artifact — lint the src/review-scope.cts source, not this.
+      'gsd-core/bin/lib/review-scope.cjs',
+      // #6699: tsc-generated runtime artifact — lint the src/review-history.cts source, not this.
+      'gsd-core/bin/lib/review-history.cjs',
       'gsd-core/bin/lib/roadmap-parser.cjs',
       'gsd-core/bin/lib/roadmap-progress.cjs',
       'gsd-core/bin/lib/drift.cjs',
@@ -465,6 +481,8 @@ export default tseslint.config(
       'gsd-core/bin/lib/template.cjs',
       'gsd-core/bin/lib/uat.cjs',
       'gsd-core/bin/lib/coverage.cjs',
+      // #6693: tsc-generated runtime artifact — lint src/ingest-docs.cts, not this.
+      'gsd-core/bin/lib/ingest-docs.cjs',
       'gsd-core/bin/lib/uat-predicate.cjs',
       'gsd-core/bin/lib/workstream.cjs',
       'gsd-core/bin/lib/roadmap.cjs',
@@ -482,6 +500,8 @@ export default tseslint.config(
       'gsd-core/bin/lib/cli-skew-check.cjs',
       // issue #3146: tsc-generated runtime artifact — lint the src/runtime-identity.cts source.
       'gsd-core/bin/lib/runtime-identity.cjs',
+      // issue #5019: tsc-generated runtime artifact — lint the src/lane-evidence.cts source.
+      'gsd-core/bin/lib/lane-evidence.cjs',
       // issue #1355: tsc-generated runtime artifact — lint the src/teams-status.cts source.
       'gsd-core/bin/lib/teams-status.cjs',
       // ADR-1372: tsc-generated runtime artifact — lint the src/markdown-sectionizer.cts source.
@@ -812,6 +832,19 @@ export default tseslint.config(
     },
   },
 
+  // #5019: the evidence harness's hand-written slicer is linted like a script.
+  {
+    files: ['docs/issueevidence/5019-reviewer-hop-harness/lib/shipped.cjs'],
+    plugins: { local: localPlugin },
+    languageOptions: { sourceType: 'commonjs', globals: { ...globals.node } },
+    rules: {
+      'local/no-private-binary-resolution': 'error',
+      'local/require-registered-exit': 'error',
+      'local/no-exact-case-env-access': 'error',
+      'local/no-unbounded-dirname-walk': 'error',
+    },
+  },
+
   // ── hooks/**/*.js — enforcement hooks (#3059) ──────────────────────────────
   {
     files: ['hooks/**/*.js', 'hooks/**/*.cjs'],
@@ -1122,12 +1155,18 @@ export default tseslint.config(
   },
 
   // ── #6087 (ADR-4909 D1, P1a of #6051): flag declarations come only from the CLI surface registry ──
-  // Every gsd-tools host router reads its flags through `parseNamedArgsOrExit(args, specFor('<verb>'),
-  // error)` (src/cli-surface.cts); an inline spec or a hand-written flag read (`indexOf('--x')`,
-  // `=== '--x'`, `startsWith('--x')`) is a lint error. The rule widens to `src/` routers as each
-  // later sub-PR (#6088-#6090) migrates them.
+  // Every gsd-tools verb reads its flags through `parseNamedArgsOrExit(args, specFor('<verb>'),
+  // error)` or `readVerbArgs` (src/cli-surface.cts); an inline spec or a hand-written flag read
+  // (`indexOf('--x')`, `=== '--x'`, `startsWith('--x')`, `args.includes(name)`) is a lint error.
+  // #6088 to #6090 moved the last verbs onto the registry, so the rule covers every source file and
+  // the hand-written routers. A read that stays carries a line disable with its reason.
   {
-    files: ['gsd-core/bin/gsd-tools.cjs'],
+    files: [
+      'gsd-core/bin/gsd-tools.cjs',
+      'gsd-core/bin/lib/capability-command-router.cjs',
+      'gsd-core/bin/lib/profile-pipeline-command-router.cjs',
+      'src/**/*.cts',
+    ],
     rules: { 'local/named-args-spec-from-registry': 'error' },
   },
 

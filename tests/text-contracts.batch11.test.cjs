@@ -72,6 +72,7 @@ describe('the batch 11 contracts hold on the real files, and fail when a contrac
     'gsd-core/workflows/new-project.md',
     'gsd-core/workflows/plan-phase.md',
     'gsd-core/workflows/review.md',
+    'gsd-core/workflows/review/steps/cycle-summary.md',
     'gsd-core/workflows/ui-phase.md',
     'gsd-core/workflows/update.md',
   ];
@@ -1094,19 +1095,22 @@ describe('the batch 11 contracts hold on the real files, and fail when a contrac
     findsOne('an opening fence indented by four blanks is not a fence', REVIEW, swap('\n```markdown', '\n    ```markdown'), 'review-default-reviewers-workflow', 'build_prompt must contain a ```markdown prompt block');
     findsOne('a line separator after the markdown info string is not the prompt block', REVIEW, swap('```markdown\n', '```markdown\u2028\n'), 'review-default-reviewers-workflow', 'build_prompt must contain a ```markdown prompt block');
     findsOne('a paragraph separator after the markdown info string is not the prompt block', REVIEW, swap('```markdown\n', '```markdown\u2029\n'), 'review-default-reviewers-workflow', 'build_prompt must contain a ```markdown prompt block');
-    findsOne('a line separator after the closing fence is not a closing fence', REVIEW, (text) => {
-      const end = 'Output your review in markdown format.\n```';
-      return text.slice(0, text.indexOf(end) + end.length) + '\u2028\n';
-    }, 'review-default-reviewers-workflow', 'build_prompt markdown fence must be closed');
-    findsOne('a paragraph separator after the closing fence is not a closing fence', REVIEW, (text) => {
-      const end = 'Output your review in markdown format.\n```';
-      return text.slice(0, text.indexOf(end) + end.length) + '\u2029\n';
-    }, 'review-default-reviewers-workflow', 'build_prompt markdown fence must be closed');
+    // The cut keeps the fence open to the end of the file. The consensus gate's #4811 phrase lives in the cycle-summary
+    // step file, so the cut does not touch it: the unclosed fence is the one finding.
+    for (const [kind, sep] of [['line', '\u2028'], ['paragraph', '\u2029']]) {
+      test(`a ${kind} separator after the closing fence is not a closing fence`, (t) => {
+        const end = 'Output your review in markdown format.\n```';
+        const findings = runEdits(t, [[REVIEW, (text) => text.slice(0, text.indexOf(end) + end.length) + sep + '\n']], 'review-default-reviewers-workflow');
+        assert.equal(findings.length, 1, messagesOf(findings));
+        assert.ok(findings.some((f) => /build_prompt markdown fence must be closed/.test(f.message)), messagesOf(findings));
+      });
+    }
+    findsOne('the unresolved-citations note erased from the cycle-summary step is one finding', 'gsd-core/workflows/review/steps/cycle-summary.md', eraseAll('`[unresolved-citations]` note is not a discount marker'), 'review-default-reviewers-workflow', 'unresolved-citations');
     findsOne('a tilde opener is not the prompt block', REVIEW, swap('\n```markdown', '\n~~~markdown'), 'review-default-reviewers-workflow', 'build_prompt must contain a ```markdown prompt block');
     findsOne('text after the markdown info string is not the prompt block', REVIEW, swap('```markdown\n', '```markdown x\n'), 'review-default-reviewers-workflow', 'build_prompt must contain a ```markdown prompt block');
     test('instructions after the next heading of the prompt are outside the region', (t) => {
       const findings = runEdits(t, [[REVIEW, swap('## Review Instructions\n', '## Review Instructions\n\n## Interlude\n')]], 'review-default-reviewers-workflow');
-      assert.equal(findings.length, 2, messagesOf(findings));
+      assert.equal(findings.length, 3, messagesOf(findings)); // three region phrase sets, #4811's included
       assert.ok(findings.every((f) => /missing \[/.test(f.message)), messagesOf(findings));
     });
 
@@ -1432,5 +1436,39 @@ describe('the batch 11 contracts hold on the real files, and fail when a contrac
       const findings = runShipped(root, [contract]);
       assert.ok(findings.some((f) => f.file === rel && /cannot read the file/.test(f.message)), JSON.stringify(findings));
     });
+  }
+});
+
+describe('wrap-up routing line goes outside the generated sections (#7219)', () => {
+  const ID = 'wrap-up-routing-line';
+  const FILES = ['gsd-core/workflows/spike-wrap-up.md', 'gsd-core/workflows/sketch-wrap-up.md'];
+
+  function copy(t) {
+    const root = tempDir(t, 'gsd-7219-contract-');
+    for (const rel of FILES) write(root, rel, fs.readFileSync(path.join(REPO_ROOT, ...rel.split('/')), 'utf8'));
+    return root;
+  }
+  const run = (root) => textContracts.run({ root, only: [ID], minContracts: 1 });
+
+  test('both shipped wrap-up workflows satisfy the contract', (t) => {
+    assert.deepEqual(run(copy(t)), []);
+  });
+
+  for (const rel of FILES) {
+    for (const [label, phrase] of [
+      ['the step no longer names the place', 'add the line after the last end marker, '],
+      ['the success criterion no longer names the place', 'a newly added one outside every `GSD:` marker pair'],
+    ]) {
+      test(`${rel}: ${label}`, (t) => {
+        const root = copy(t);
+        const abs = path.join(root, ...rel.split('/'));
+        const before = fs.readFileSync(abs, 'utf8');
+        const after = eraseAll(phrase)(before);
+        assert.notEqual(after, before, 'the edit changed the file');
+        fs.writeFileSync(abs, after);
+        const findings = run(root);
+        assert.deepEqual(findings.map((f) => f.file.split(' ')[0]), [rel], JSON.stringify(findings));
+      });
+    }
   }
 });

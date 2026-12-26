@@ -160,6 +160,7 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
     'gsd-core/workflows/ai-integration-phase.md',
     'gsd-core/workflows/audit-fix.md',
     'gsd-core/workflows/autonomous.md',
+    'gsd-core/workflows/autonomous/steps/gap-closure.md',
     'gsd-core/workflows/cleanup.md',
     'gsd-core/workflows/code-review.md',
     'gsd-core/workflows/code-review/steps/dispatch-fix.md',
@@ -1305,6 +1306,8 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
         ]),
         ['REGRESSION GATE ABORTED gone from the regression gate (#1857)', 'gsd-core/workflows/execute-phase/steps/regression-gate.md',
           eraseAll('REGRESSION GATE ABORTED'), 'post-merge-gate-watch-mode', /the regression gate must abort \(not continue\) on a watch-mode timeout/],
+        ['the discovery-failure HALT gone from the regression gate (#6813)', 'gsd-core/workflows/execute-phase/steps/regression-gate.md',
+          eraseAll('If this block exits non-zero, HALT'), 'post-merge-gate-watch-mode', /the regression gate must halt when its discovery block fails, not read the failure as no prior phases/],
         ['the shared verification step include gone from execute-phase.md (#5118)', 'gsd-core/workflows/execute-phase.md',
           eraseAll('steps/verify-phase-goal.md'), 'post-merge-gate-watch-mode', /execute-phase\.md must include the shared verification step/],
         ['the regression-gate step reference gone from the shared verification step (#5118)', 'gsd-core/workflows/execute-phase/steps/verify-phase-goal.md',
@@ -1470,7 +1473,7 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
         ['no exit 1 in the TDD_APPLICABLE check (#4266)', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md',
           within("grep -q '\\${TDD_APPLICABLE", '\nfi', eraseAll('exit 1')), 'tdd-backend-wiring', /the check does not exit 1/],
         ['the harness and worktree phase.tdd-applicable calls differ by one token (#4268)', 'gsd-core/workflows/execute-phase/steps/tdd-applicability-resolution.md',
-          swap('--pick applicable 2>/dev/null)', '--pick applicable)'), 'tdd-backend-wiring', /the harness and worktree backends must issue byte-identical phase\.tdd-applicable command-substitution calls \(#4268\) \(the harness call is/],
+          swap(' 2>/dev/null)\nTDD_APPLICABLE_RC', ')\nTDD_APPLICABLE_RC'), 'tdd-backend-wiring', /the harness and worktree backends must issue byte-identical phase\.tdd-applicable command-substitution calls \(#4268\) \(the harness call is/],
         ['the worktree call line gone (#4268)', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md',
           swap('=$(gsd_run query phase.tdd-applicable', '=$(gsd_run query phase.tdd_applicable'), 'tdd-backend-wiring', /the harness and worktree backends must issue byte-identical phase\.tdd-applicable command-substitution calls \(#4268\) \(it carries no gsd_run query phase\.tdd-applicable assignment call/],
         ['the harness call line gone (#4268)', 'gsd-core/workflows/execute-phase/steps/tdd-applicability-resolution.md',
@@ -3787,6 +3790,7 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
       ['an update-context lookup piped to jq in update.md', 'gsd-core/workflows/update.md', "V=$(gsd_run query update-context --json | jq -r '.installedVersion')", 'update-context lookups must not pipe to jq'],
       ['a resolve-execution lookup piped to jq in debug.md', 'gsd-core/workflows/debug.md', 'E=$(gsd_run query resolve-execution debugger | jq -r .effort)', 'resolve-execution lookups must use --pick, not a jq pipe'],
       ['a gsd_run query with extra blanks piped to jq in autonomous.md', 'gsd-core/workflows/autonomous.md', 'X=$(gsd_run   query   config-get workflow.x | jq -r .)', 'config-get lookups must use --raw, not a jq pipe'],
+      ['a verification.status lookup piped to jq in the gap-closure step', 'gsd-core/workflows/autonomous/steps/gap-closure.md', 'S=$(gsd_run query verification.status "$DIR" | jq -r .status)', 'verification.status lookups must use --pick, not a jq pipe'],
       ['a pipe to jq on the line after the pipe character in ai-integration-phase.md', 'gsd-core/workflows/ai-integration-phase.md', 'config-get workflow.y |\n   jq -r .', 'config-get lookups must use --raw, not a jq pipe'],
       ['a pipe to jq with tab blanks in eval-review.md', 'gsd-core/workflows/eval-review.md', 'resolve-model reviewer |\t\tjq .model', 'resolve-model lookups must use --pick, not a jq pipe'],
       ['a pipe to jq reached after other arguments in review.md', 'gsd-core/workflows/review.md', 'gsd_run query verification.status "$D" --pick status --raw | jq .', 'verification.status lookups must use --pick, not a jq pipe'],
@@ -4103,7 +4107,7 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
       swap('**TDD-applicability resolution (#4266/#4272).**', 'tdd.md TDD_APPLICABLE\n\n   **TDD-applicability resolution (#4266/#4272).**'), 'tdd-backend-wiring', 'the entry is not conditional');
     passes('the config word alone satisfies the tdd_mode default of the worktree comment', TDD_WORKTREE, swap('or workflow.tdd_mode config)', 'or project config)'), 'tdd-backend-wiring');
     passes('workflow.tdd_mode alone satisfies the tdd_mode default of the worktree comment', TDD_WORKTREE, swap('or workflow.tdd_mode config)', 'or workflow.tdd_mode)'), 'tdd-backend-wiring');
-    findsAmong('only one trailing parenthesis is stripped before the calls are compared', TDD_FRAGMENT, swap('--pick applicable 2>/dev/null)', '--pick applicable 2>/dev/null))'), 'tdd-backend-wiring', 'byte-identical phase.tdd-applicable command-substitution calls');
+    findsAmong('only one trailing parenthesis is stripped before the calls are compared', TDD_FRAGMENT, swap(' 2>/dev/null)\nTDD_APPLICABLE_RC', ' 2>/dev/null))\nTDD_APPLICABLE_RC'), 'tdd-backend-wiring', 'byte-identical phase.tdd-applicable command-substitution calls');
 
     // cleanup-branch-pruning: how a fenced block is read as shell statements, and the alternatives of each phrase test.
     const CLEANUP = 'gsd-core/workflows/cleanup.md';

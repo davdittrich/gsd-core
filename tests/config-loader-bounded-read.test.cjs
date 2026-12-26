@@ -22,7 +22,6 @@ const path = require('node:path');
 const fc = require('./helpers/fast-check-setup.cjs');
 const { cleanup, TOOLS_PATH, installSpawnEnv } = require('./helpers.cjs');
 const { runNode, OUTCOME } = require('./helpers/process-seam.cjs');
-const { PROBE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 
 const configLoader = require('../gsd-core/bin/lib/config-loader.cjs');
 const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
@@ -130,7 +129,6 @@ describe('#5759 parity — absent, corrupt, precedence are unchanged', () => {
     const r = runNode([TOOLS_PATH, 'resolve-model', 'gsd-executor', '--ws', 'ws1'], {
       cwd: tmpDir,
       env: installSpawnEnv({ GSD_RUNTIME: 'claude', GSD_WORKSTREAM: '' }),
-      timeoutMs: PROBE_TIMEOUT_MS,
     });
     assert.strictEqual(r.outcome, OUTCOME.EXITED, r.summary);
     assert.strictEqual(r.exitCode, 0, r.summary);
@@ -143,7 +141,6 @@ describe('#5759 parity — absent, corrupt, precedence are unchanged', () => {
     const r = runNode([TOOLS_PATH, 'resolve-model', 'gsd-executor', '--ws', 'ws1'], {
       cwd: tmpDir,
       env: installSpawnEnv({ GSD_RUNTIME: 'claude', GSD_WORKSTREAM: '' }),
-      timeoutMs: PROBE_TIMEOUT_MS,
     });
     assert.strictEqual(r.outcome, OUTCOME.EXITED, r.summary);
     assert.strictEqual(r.exitCode, 0, r.summary);
@@ -228,6 +225,33 @@ describe('#5759 the unusable-config warning names what is applied instead', () =
     assert.ok(warning.length > 0, 'the unusable root config is still reported');
     assert.ok(!warning.includes('using defaults instead'), warning);
   });
+});
+
+describe('#7517 the unusable-config warning says what is wrong with the file', () => {
+  let tmpDir;
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-7517-warn-'));
+    fs.mkdirSync(path.join(tmpDir, '.planning'));
+  });
+  afterEach(() => { cleanup(tmpDir); });
+
+  for (const [label, text, said] of [
+    ['an array', '["a"]', 'does not hold a JSON object'],
+    ['a string', '"str"', 'does not hold a JSON object'],
+    ['a number', '7', 'does not hold a JSON object'],
+    ['null', 'null', 'does not hold a JSON object'],
+    ['a syntax error', '{"mode":', 'is not valid JSON'],
+  ]) {
+    test(`a config.json holding ${label} is described as one that ${said}`, () => {
+      const file = path.join(tmpDir, '.planning', 'config.json');
+      fs.writeFileSync(file, text);
+
+      const writes = captureStderr(() => { loadConfigResolved(stubProjectContext(tmpDir)); });
+
+      const warning = writes.filter((w) => w.includes(file)).join('');
+      assert.ok(warning.includes(`config.json ${said} — its settings were NOT applied`), warning);
+    });
+  }
 });
 
 describe('#5759 property — a regular config under the cap reads back unchanged', () => {

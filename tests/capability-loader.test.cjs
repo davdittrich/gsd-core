@@ -25,11 +25,10 @@ const { buildRegistry } = require('../scripts/gen-capability-registry.cjs');
 const HOST = '1.6.0';
 
 // #3145: class-norm timeout, not a per-suite value — see helpers/timeouts.cjs.
-const { PROBE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 
 /** Create a FIFO at `fifoPath` via `mkfifo`, throwing on failure. */
 function mkfifo(fifoPath) {
-  const r = runHook(fifoPath, [], { interpreter: 'mkfifo', timeoutMs: PROBE_TIMEOUT_MS });
+  const r = runHook(fifoPath, [], { interpreter: 'mkfifo' });
   throwIfFailed(r, `mkfifo ${fifoPath}`);
 }
 
@@ -1614,8 +1613,8 @@ describe('issue #2045 AC4 — capability list reflects surface state [D3]', () =
     );
     assert.equal(listRow.surfaced, true, 'AC4: list surfaced === true (skills resolved via registry union)');
 
-    // capability state <id> --json must agree.
-    const stateRes = await runGsdToolsAsync(['capability', 'state', CAP_ID, '--json'], cwd, scopeEnv(home));
+    // capability state must agree.
+    const stateRes = await runGsdToolsAsync(['capability', 'state'], cwd, scopeEnv(home));
     assert.equal(stateRes.success, true, `state failed: ${stateRes.error || stateRes.output}`);
     const stateObj = JSON.parse(stateRes.output);
     const stateCap = (stateObj.capabilities || []).find((c) => c.id === CAP_ID);

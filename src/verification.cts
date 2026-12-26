@@ -53,7 +53,9 @@ import { isContainedIn, PathAcceptance } from './security.cjs';
 import { escapeRegex } from './pattern.cjs';
 import { tokenizeHeadings, collectSection } from './markdown-sectionizer.cjs';
 import { parseMarkdownTable } from './markdown-table.cjs';
-import { parseNamedArgsOrExit } from './command-arg-projection.cjs';
+import { parseNamedArgs, parseNamedArgsOrExit, positionalWords } from './command-arg-projection.cjs';
+import type { ErrorReasonValue } from './command-arg-projection.cjs';
+import { specFor } from './cli-surface.cjs';
 
 const { output, error } = io;
 const { extractPhaseToken, normalizePhaseName, scopeToPhase } = phaseId;
@@ -717,14 +719,20 @@ function phaseArtifactPaths(phaseDir: string, ctx: ProjectContext): PhaseArtifac
   // so a workstream/project ROADMAP under an out-of-repo store is still
   // recognized as a shared planning document even when `phaseDir` itself was
   // addressed by its real (non-`.planning`-spelled) path.
-  let mappedPhaseDir: string | null = null;
+  return { ok: true, paths, scope: scan.scope, mappedPhaseDir: mappedPhaseDirOf(phaseDir, roots) };
+}
+
+/**
+ * The phase directory's own root-relative, posix spelling (realpath, then
+ * `mapRealPathToRootRelative`), or `null` when it cannot be resolved or placed.
+ */
+function mappedPhaseDirOf(phaseDir: string, roots: ContainmentRoots): string | null {
+  if (roots.realRoot === null) return null;
   try {
-    const realPhaseDir = fs.realpathSync(phaseDir);
-    mappedPhaseDir = mapRealPathToRootRelative(realPhaseDir, roots.realRoot, roots.planningScopes);
+    return mapRealPathToRootRelative(fs.realpathSync(phaseDir), roots.realRoot, roots.planningScopes);
   } catch {
-    mappedPhaseDir = null;
+    return null;
   }
-  return { ok: true, paths, scope: scan.scope, mappedPhaseDir };
 }
 
 // ─── #4155: covered-input fingerprint ──────────────────────────────────────────
@@ -757,6 +765,9 @@ function phaseArtifactPaths(phaseDir: string, ctx: ProjectContext): PhaseArtifac
  *                revised R7).
  *   v4 (#5351) — v3 with each CRLF byte pair hashed as LF. Every other
  *                byte, including a lone CR and non-UTF-8 input, is preserved.
+ *   v5 (#6811) — v4, plus a phase in `<scope>/milestones/<v>-phases/` keeps
+ *                `<scope>` as its planning root (`phasePlanningRoot`), so a
+ *                workstream ROADMAP stays shared after `milestone complete --ws`.
  *
  * A stored digest names its own version (`v<N>:sha256:…`), and
  * `readVerificationStatus` recomputes under the STORED version rather than
@@ -764,10 +775,35 @@ function phaseArtifactPaths(phaseDir: string, ctx: ProjectContext): PhaseArtifac
  * to `stale` on upgrade. A legacy v1/v2/v3 report keeps its own raw-byte
  * semantics (shared documents included for v1; no report filter or artifact
  * union for v1/v2) until it is re-fingerprinted; only a version outside
- * `KNOWN_FINGERPRINT_VERSIONS` is unrecomputable and fails closed.
+ * `KNOWN_FINGERPRINT_VERSIONS` is unrecomputable and fails closed. A moved
+ * phase is recomputed under its old spelling (`PhaseRelocation`, #6811).
  */
-const FINGERPRINT_VERSION = 4;
-const KNOWN_FINGERPRINT_VERSIONS: ReadonlySet<number> = new Set([1, 2, 3, 4]);
+const FINGERPRINT_VERSION = 5;
+const KNOWN_FINGERPRINT_VERSIONS: ReadonlySet<number> = new Set([1, 2, 3, 4, 5]);
+
+/**
+ * #4623/#6811: the planning root a phase directory sits in, by position, as a
+ * root-relative posix path: the parent of its `phases/` directory, or, when
+ * `archives` is set, the scope that owns the `milestones/<v>-phases/` archive
+ * it sits in (`milestone complete` and `phases clear` move a phase from
+ * `<scope>/phases/` to `<scope>/milestones/<v>-phases/`). `null` for any other
+ * shape, and for a root outside `.planning/`: without that check
+ * `<root>/src/phases/01-fake` would nominate `src` as a planning root and
+ * silently drop real implementation evidence from the digest.
+ */
+function phasePlanningRoot(phaseRel: string, archives: boolean): string | null {
+  const parent = path.posix.dirname(phaseRel);
+  const parentName = path.posix.basename(parent);
+  let root: string | null = null;
+  if (parentName === 'phases') {
+    root = path.posix.dirname(parent);
+  } else if (archives && parentName.endsWith('-phases') && path.posix.basename(path.posix.dirname(parent)) === 'milestones') {
+    root = path.posix.dirname(path.posix.dirname(parent));
+  }
+  if (root === null || !(root === '.planning' || root.startsWith('.planning/'))) return null;
+  // Both pre-#6811 derivations refused a root with a `..` segment; kept for parity.
+  return root.split('/').includes('..') ? null : root;
+}
 
 /**
  * #4623: the planning roots whose DIRECT children are repo-wide planning
@@ -780,34 +816,22 @@ const KNOWN_FINGERPRINT_VERSIONS: ReadonlySet<number> = new Set([1, 2, 3, 4]);
  * workstream-scoped `ROADMAP.md` is recognised without this function
  * knowing what a workstream is, and so `.planning/research/notes.md` is
  * NOT mistaken for one — lexically the two are indistinguishable from
- * `.planning/<project>/ROADMAP.md`. A phase directory that does not sit
- * under the project root (unit fixtures at a bare tmpdir) contributes no
- * extra root.
+ * `.planning/<project>/ROADMAP.md`. A phase directory outside the project
+ * root (unit fixtures at a bare tmpdir) contributes no extra root; from v5
+ * (#6811) one in `<scope>/milestones/<v>-phases/` adds `<scope>`.
  */
-function sharedPlanningRoots(ctx: ProjectContext, phaseDir?: string | null): string[] {
+function sharedPlanningRoots(
+  ctx: ProjectContext,
+  phaseDir?: string | null,
+  version: number = FINGERPRINT_VERSION,
+): string[] {
   requireProjectContext(ctx, 'sharedPlanningRoots');
   const projectRoot = ctx.projectRoot;
   const roots = ['.planning'];
   if (phaseDir) {
-    const phasesDir = path.dirname(path.resolve(phaseDir));
-    const planningDir = path.dirname(phasesDir);
-    const rel = normalizeRel(path.relative(path.resolve(projectRoot), planningDir));
-    // Two structural checks, both load-bearing: the phase dir's PARENT must be
-    // the `phases/` directory `planningDir` lays every scope out with, and the
-    // derived root must sit inside `.planning/`. Without them any accepted
-    // directory — `<root>/src/phases/01-fake` — would nominate `src` as a
-    // planning root and silently drop real implementation evidence from the
-    // digest (found by the cross-AI review of this change). A shape that fails
-    // either check contributes no extra root; `.planning` itself is already
-    // present.
-    if (
-      path.basename(phasesDir) === 'phases' &&
-      rel.startsWith('.planning/') &&
-      !rel.includes('/../') &&
-      !roots.includes(rel)
-    ) {
-      roots.push(rel);
-    }
+    const rel = normalizeRel(path.relative(path.resolve(projectRoot), path.resolve(phaseDir)));
+    const root = phasePlanningRoot(rel, version >= 5);
+    if (root !== null && !roots.includes(root)) roots.push(root);
   }
   return roots;
 }
@@ -841,30 +865,199 @@ function isSharedPlanningDoc(rel: string, roots: readonly string[] = ['.planning
  * `phaseArtifactPaths`'s `mappedPhaseDir` — so a workstream/project ROADMAP
  * under an out-of-repo store is still recognized as shared even when
  * `phaseDir` was addressed by its real, non-`.planning`-spelled path (the
- * #4894 `--project-dir` shape). Falls back to the existing absolute-path
- * derivation (`sharedPlanningRoots(projectRoot, phaseDir)`) when no mapped
- * spelling is available — byte-for-behaviour identical to the pre-#5095
- * seam for every caller that has no artifact-derivation step of its own.
+ * #4894 `--project-dir` shape). Falls back to the absolute-path derivation
+ * (`sharedPlanningRoots(ctx, phaseDir, version)`) when no mapped
+ * spelling is available. `version` is the fingerprint version being computed:
+ * from v5 a `milestones/<v>-phases/` archive also names its scope (#6811).
  */
 function sharedRootsFor(
   ctx: ProjectContext,
   phaseDir: string | null | undefined,
   mappedPhaseDir: string | null,
+  version: number = FINGERPRINT_VERSION,
 ): string[] {
-  const roots = sharedPlanningRoots(ctx, phaseDir);
+  const roots = sharedPlanningRoots(ctx, phaseDir, version);
   if (mappedPhaseDir) {
-    const phasesDir = path.posix.dirname(mappedPhaseDir);
-    const planningDir = path.posix.dirname(phasesDir);
-    if (
-      path.posix.basename(phasesDir) === 'phases' &&
-      (planningDir === '.planning' || planningDir.startsWith('.planning/')) &&
-      !planningDir.includes('/../') &&
-      !roots.includes(planningDir)
-    ) {
-      roots.push(planningDir);
-    }
+    const root = phasePlanningRoot(mappedPhaseDir, version >= 5);
+    if (root !== null && !roots.includes(root)) roots.push(root);
   }
   return roots;
+}
+
+/**
+ * #6811: `rel` minus the directory `prefix` it sits under (`/`-bounded, so
+ * `01-foo` never claims `01-foo2/`), or `null` when it does not sit under it.
+ */
+function restUnder(rel: string, prefix: string): string | null {
+  return rel.startsWith(`${prefix}/`) ? rel.slice(prefix.length) : null; // allow-handrolled-containment: lexical rewrite of one root-relative spelling into another; every rewritten path is realpath-confined by deriveCoveredDigest before it is read
+}
+
+/** #6811: a root-relative path is absent (ENOENT/ENOTDIR). Any other error is not proof of absence. */
+function isAbsentRel(ctx: ProjectContext, rel: string): boolean {
+  try {
+    fs.lstatSync(path.join(ctx.projectRoot, rel));
+    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+}
+
+/**
+ * #6811: where a moved phase directory lived when its report was fingerprinted.
+ * Every mover renames the directory and rewrites nothing inside it, so the
+ * report's `covered_files` keep the old spelling: `milestone complete` and
+ * `phases clear` move `<scope>/phases/<dir>` to `<scope>/milestones/<v>-phases/<dir>`
+ * (`<dir>.N` on a collision); `workstream complete` moves `<root>/workstreams/<ws>`
+ * to `<root>/milestones/ws-<ws>-<date>[-N]`, its ROADMAP and REQUIREMENTS with
+ * it. The checker reads each file at its new spelling and still hashes it under
+ * the declared one, so a pure move reproduces a stored digest of any version byte
+ * for byte, and one changed byte still moves it. Two maps, longer prefix first:
+ *   - `from` -> `to`, the phase directory. Tried only after the declared
+ *     spelling misses, so a report that matches where it says is read there.
+ *   - `scopeFrom` -> `scopeTo`, the planning root, when the move changed it.
+ */
+interface PhaseRelocation {
+  from: string;
+  to: string;
+  scopeFrom: string | null;
+  scopeTo: string | null;
+}
+
+/**
+ * #6811: the planning documents the complete-milestone workflow deletes after
+ * `milestone complete` archived them to `<scope>/milestones/<v>-<name>`.
+ * `ROADMAP.md` is archived too but rewritten in place, never deleted.
+ */
+const ARCHIVED_THEN_DELETED: ReadonlySet<string> = new Set(['REQUIREMENTS.md']);
+
+/**
+ * #6811: the spelling `rel` lives at now under `relocation`. A document of
+ * `ARCHIVED_THEN_DELETED` in the archive's own scope that is gone is read from
+ * its archived copy, `<scope>/milestones/<v>-<name>`; any other absent document
+ * stays absent and fails closed. v2+ only validates such a document, so the
+ * copy's presence stands in for it. v1 hashes the copy's bytes, and the
+ * archived `REQUIREMENTS.md` gains a header.
+ */
+function relocatedRel(ctx: ProjectContext, rel: string, relocation: PhaseRelocation): string {
+  const phaseRest = restUnder(rel, relocation.from);
+  if (phaseRest !== null) return relocation.to + phaseRest;
+  const scopeRest = relocation.scopeFrom === null ? null : restUnder(rel, relocation.scopeFrom);
+  const moved = scopeRest === null || relocation.scopeTo === null ? rel : relocation.scopeTo + scopeRest;
+  const archive = path.posix.dirname(relocation.to);
+  const milestones = path.posix.dirname(archive);
+  const version = /^(.+)-phases$/.exec(path.posix.basename(archive));
+  if (
+    version === null ||
+    !ARCHIVED_THEN_DELETED.has(path.posix.basename(moved)) ||
+    path.posix.basename(milestones) !== 'milestones' ||
+    path.posix.dirname(moved) !== path.posix.dirname(milestones) ||
+    !isAbsentRel(ctx, moved)
+  ) {
+    return moved;
+  }
+  const copy = `${milestones}/${version[1]}-${path.posix.basename(moved)}`;
+  return isAbsentRel(ctx, copy) ? moved : copy;
+}
+
+/**
+ * #6811: every spelling the phase directory could have had before one of the
+ * movers put it where it is, as relocations, in a fixed order. An old spelling
+ * that exists again (a phase or workstream of the same name created since) is
+ * still a candidate. Derived from the current spelling alone, never from
+ * `covered_files`, so a report that declared none of the phase's own files
+ * still finds where its artifacts were hashed. The caller accepts a candidate
+ * only when it reproduces the stored digest.
+ */
+function phaseRelocationCandidates(ctx: ProjectContext, phaseDir: string): PhaseRelocation[] {
+  const current = mappedPhaseDirOf(phaseDir, resolveContainmentRoots(ctx));
+  if (current === null) return [];
+  const currentRoot = phasePlanningRoot(current, true);
+  if (currentRoot === null) return [];
+  const name = path.posix.basename(current);
+  const names = [name];
+  // `phases clear` suffixes `.N` only inside an archive; a decimal phase such
+  // as `02.1` in `phases/` is never stripped.
+  const collision = path.posix.basename(path.posix.dirname(current)).endsWith('-phases')
+    ? /^(.+)\.\d+$/.exec(name)
+    : null;
+  if (collision) names.push(collision[1]);
+  const scopeRoots = [currentRoot];
+  const archiveParent = path.posix.dirname(currentRoot);
+  const archivedWorkstream = /^ws-(.+)-\d{4}-\d{2}-\d{2}(?:-\d+)?$/.exec(path.posix.basename(currentRoot));
+  if (archivedWorkstream && path.posix.basename(archiveParent) === 'milestones') {
+    scopeRoots.push(`${path.posix.dirname(archiveParent)}/workstreams/${archivedWorkstream[1]}`);
+  }
+  const within = current.slice(currentRoot.length);
+  const spellings = new Set<string>();
+  for (const scopeRoot of scopeRoots) {
+    for (const n of names) spellings.add(`${scopeRoot}/phases/${n}`);
+    spellings.add(scopeRoot + within);
+  }
+  const candidates: PhaseRelocation[] = [];
+  for (const from of spellings) {
+    // An archive named `ws-..-<date>` would spell a workstream `..`.
+    if (from === current || from.split('/').some((s) => s === '' || s === '.' || s === '..')) continue;
+    const fromRoot = phasePlanningRoot(from, true);
+    const scopeMoved = fromRoot !== null && fromRoot !== currentRoot;
+    candidates.push({
+      from,
+      to: current,
+      scopeFrom: scopeMoved ? fromRoot : null,
+      scopeTo: scopeMoved ? currentRoot : null,
+    });
+  }
+  return candidates;
+}
+
+/**
+ * #4623/#6811: every shared-root set an emitter of `version` could have used
+ * for the phase directory spelled `phaseRel` (root-relative, `.planning`
+ * spelling), that spelling's set first. A v3+ emitter adds its mapped
+ * `.planning` spelling, so its set does not depend on how its argument was
+ * spelled: one set. A v2 emitter took the root from the argument's spelling
+ * alone: `<scope>/phases/<dir>` under the project root names `<scope>`, while
+ * a real path in an external `.planning` store (#4894), or any spelling
+ * outside `.planning/`, names none and hashes the scope's direct children.
+ * The checker's own spelling says nothing about the emitter's, so a v2 digest
+ * is tried under both, moved or not. Every set validates each declared path;
+ * the sets differ only in which documents' bytes are hashed, so only the set
+ * the emitter used can reproduce its digest.
+ */
+function emitterSharedRootSets(ctx: ProjectContext, phaseRel: string, version: number): string[][] {
+  if (version < 2) return [[]];
+  const planningSpelled = sharedRootsFor(ctx, path.join(ctx.projectRoot, phaseRel), phaseRel, version);
+  return version === 2 && planningSpelled.length > 1 ? [planningSpelled, ['.planning']] : [planningSpelled];
+}
+
+/**
+ * #6811: the shared-root sets an unmoved phase's v2 digest is also tried
+ * under, beyond the checker's own spelling (`emittedSharedRoots`): those of
+ * its `.planning` spelling (`emitterSharedRootSets`). None for another
+ * version, whose checker set already holds its mapped spelling, or for a
+ * phase directory that cannot be placed under the project.
+ */
+function unmovedEmitterSharedRootSets(ctx: ProjectContext, phaseDir: string, version: number): string[][] {
+  if (version !== 2) return [];
+  const current = mappedPhaseDirOf(phaseDir, resolveContainmentRoots(ctx));
+  return current === null ? [] : emitterSharedRootSets(ctx, current, version);
+}
+
+/**
+ * #4623/#6811: the shared planning roots a digest of `version` is recomputed
+ * under when the caller names none. Unmoved: those of `phaseDir` and, v3+,
+ * its mapped spelling. Under `relocation`: the first of
+ * `emitterSharedRootSets` for its old spelling.
+ */
+function emittedSharedRoots(
+  ctx: ProjectContext,
+  phaseDir: string | null | undefined,
+  mappedPhaseDir: string | null,
+  relocation: PhaseRelocation | null,
+  version: number,
+): string[] {
+  if (relocation !== null) return emitterSharedRootSets(ctx, relocation.from, version)[0];
+  return version < 2 ? [] : sharedRootsFor(ctx, phaseDir, mappedPhaseDir, version);
 }
 
 /**
@@ -939,7 +1132,7 @@ function deriveCoveredDigest(
   ctx: ProjectContext,
   coveredFiles: readonly string[],
   version: number = FINGERPRINT_VERSION,
-  opts: { phaseDir?: string | null } = {},
+  opts: { phaseDir?: string | null; relocation?: PhaseRelocation | null; sharedRoots?: readonly string[] } = {},
 ): CoveredDigestDerivation {
   const projectRoot = ctx.projectRoot;
   // #4623: `version` selects the input shape to hash under — the CURRENT
@@ -947,7 +1140,13 @@ function deriveCoveredDigest(
   // `readVerificationStatus` recomputes against a report's own digest.
   // `opts.phaseDir` lets v2+ recognise the phase's own planning root
   // (`sharedPlanningRoots`); without it only `.planning/` itself is shared.
+  // #6811: `opts.relocation` (check side only) recomputes a moved phase's
+  // digest as it was emitted: every path keeps its pre-move spelling in the
+  // hash, and its bytes are read where it lives now. `opts.sharedRoots`
+  // (check side only), moved or not, names the shared roots: one of
+  // `emitterSharedRootSets`; else `emittedSharedRoots` derives them.
   if (!KNOWN_FINGERPRINT_VERSIONS.has(version)) return { ok: true, digest: null, files: [], mappedPhaseDir: null };
+  const relocation = opts.relocation ?? null;
 
   // #5095 (R1, ADR-5057 Phase 2): for v3+ with a known phaseDir, the hashed
   // set is the declared list UNIONED with the phase's own live artifacts —
@@ -968,11 +1167,21 @@ function deriveCoveredDigest(
     const artifacts = phaseArtifactPaths(opts.phaseDir, ctx);
     if (!artifacts.ok) return { ok: false, reason: artifacts.reason };
     artifactMappedPhaseDir = artifacts.mappedPhaseDir;
-    declared = canonicalizeCoveredFiles([...declared, ...artifacts.paths], { version });
+    // #6811: a moved phase's live artifacts enter the union under the
+    // spelling the emitter saw.
+    const artifactPaths = relocation === null
+      ? artifacts.paths
+      : artifacts.paths.map((p) => {
+        const rest = restUnder(p, relocation.to);
+        return rest === null ? p : relocation.from + rest;
+      });
+    declared = canonicalizeCoveredFiles([...declared, ...artifactPaths], { version });
   }
   if (declared.length === 0) return { ok: true, digest: null, files: declared, mappedPhaseDir: artifactMappedPhaseDir };
 
-  const sharedRoots = version >= 2 ? sharedRootsFor(ctx, opts.phaseDir, artifactMappedPhaseDir) : [];
+  const sharedRoots = opts.sharedRoots
+    ? [...opts.sharedRoots]
+    : emittedSharedRoots(ctx, opts.phaseDir, artifactMappedPhaseDir, relocation, version);
   let hashed = 0;
 
   // Canonicalize the roots ONCE — every candidate's realpath is checked
@@ -994,21 +1203,25 @@ function deriveCoveredDigest(
     // (`a/../../b` → `../b`), so this start-of-string check is already the
     // full lexical confinement test — no separate post-`path.resolve`
     // re-check can observe a different answer.
-    if (rel === '' || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
-      return { ok: true, digest: null, files: declared, mappedPhaseDir: artifactMappedPhaseDir };
-    }
+    // #6811: `rel` is confined first; only then is it relocated. `readRel` is
+    // where a relocated path's bytes live now and gets the same check and
+    // every check below. `rel` stays the spelling that is hashed.
+    const escapes = (r: string): boolean => r === '' || r === '..' || r.startsWith('../') || path.isAbsolute(r);
+    if (escapes(rel)) return { ok: true, digest: null, files: declared, mappedPhaseDir: artifactMappedPhaseDir };
+    const readRel = relocation === null ? rel : relocatedRel(ctx, rel, relocation);
+    if (escapes(readRel)) return { ok: true, digest: null, files: declared, mappedPhaseDir: artifactMappedPhaseDir };
     // #5095 (R7): a `.planning`-spelled path may resolve inside the checkout
     // root OR the LONGEST-prefix anchored planning scope that claims it
     // (`bestPlanningScopeForRel`) — every other path is confined to the
     // checkout root alone, exactly as before.
-    const firstSegment = rel.split('/')[0];
+    const firstSegment = readRel.split('/')[0];
     const admissibleRoots =
       firstSegment === '.planning'
-        ? [roots.realRoot, bestPlanningScopeForRel(rel, roots.planningScopes)?.real ?? null].filter(
+        ? [roots.realRoot, bestPlanningScopeForRel(readRel, roots.planningScopes)?.real ?? null].filter(
             (r): r is string => r !== null,
           )
         : [roots.realRoot];
-    const resolved = path.resolve(projectRoot, rel);
+    const resolved = path.resolve(projectRoot, readRel);
     let bytes: Buffer;
     try {
       // A regular file INSIDE a known root can still be a symlink whose
@@ -1084,11 +1297,41 @@ function computeCoveredDigest(
   ctx: ProjectContext,
   coveredFiles: readonly string[],
   version: number = FINGERPRINT_VERSION,
-  opts: { phaseDir?: string | null } = {},
+  opts: { phaseDir?: string | null; relocation?: PhaseRelocation | null; sharedRoots?: readonly string[] } = {},
 ): string | null {
   requireProjectContext(ctx, 'computeCoveredDigest');
   const result = deriveCoveredDigest(ctx, coveredFiles, version, opts);
   return result.ok ? result.digest : null;
+}
+
+/**
+ * #6811: the stored digest checked where the phase lives now, under the
+ * checker's own shared roots, then each other set a v2 emitter could have
+ * used there (`unmovedEmitterSharedRootSets`); when those miss, under each
+ * relocation a mover could have made (in order) and each shared-root set an
+ * emitter could have used before it (`emitterSharedRootSets`). A set or
+ * relocation counts only when it reproduces the stored digest exactly. Also
+ * returns the candidates, so the stale diagnostic can name files where they
+ * live now.
+ */
+function storedDigestMatches(
+  ctx: ProjectContext,
+  phaseDir: string,
+  coveredFiles: readonly string[],
+  version: number,
+  storedDigest: string,
+): { matches: boolean; relocations: PhaseRelocation[] } {
+  const reproduces = (relocation: PhaseRelocation | null, sets: readonly string[][]): boolean =>
+    sets.some((sharedRoots) => computeCoveredDigest(ctx, coveredFiles, version, { phaseDir, relocation, sharedRoots }) === storedDigest);
+  if (
+    computeCoveredDigest(ctx, coveredFiles, version, { phaseDir }) === storedDigest ||
+    reproduces(null, unmovedEmitterSharedRootSets(ctx, phaseDir, version))
+  ) {
+    return { matches: true, relocations: [] };
+  }
+  const relocations = phaseRelocationCandidates(ctx, phaseDir);
+  const matches = relocations.some((relocation) => reproduces(relocation, emitterSharedRootSets(ctx, relocation.from, version)));
+  return { matches, relocations };
 }
 
 /**
@@ -1224,14 +1467,16 @@ function defaultPhaseCleanCommitTimesMs(
  * #4857: which declared covered files changed since the report was written.
  * `covered_digest` is one aggregate hash, so it can say THAT something moved
  * but not what; this names the files by time instead — each covered file
- * (report paths and, for v2+, shared planning documents excluded, exactly as
- * the digest excludes them) whose clean commit time, or mtime when it is
+ * (report paths and, for v2+, documents shared under every set an emitter
+ * could have used excluded) whose clean commit time, or mtime when it is
  * uncommitted or edited since, is newer than the report's own. A file that
  * can no longer be statted counts as moved. Advisory only: it never decides
  * staleness (the digest does), and an unreadable clock yields fewer names,
- * never a wrong status. Timed through the same injectable resolver the
- * legacy mtime check uses, rooted at the project so the covered paths
- * (project-root-relative) resolve.
+ * never a wrong status. Timed through the legacy mtime check's injectable
+ * resolver, rooted at the project. #6811: a moved phase's files are timed and
+ * named where they live now, so a file that was only renamed is not named.
+ * Until the move is committed the report is timed by its mtime, like any
+ * uncommitted report, so a file committed after that mtime is named too.
  */
 function coveredFilesMovedSinceReport(
   ctx: ProjectContext,
@@ -1241,11 +1486,36 @@ function coveredFilesMovedSinceReport(
   version: number,
   fsImpl: FsLike,
   resolver: PhaseCleanCommitTimesFn,
+  relocations: readonly PhaseRelocation[] = [],
 ): string[] {
   const projectRoot = ctx.projectRoot;
-  const sharedRoots = version >= 2 ? sharedRootsFor(ctx, phaseDir, null) : [];
-  const files = canonicalizeCoveredFiles(coveredFiles, { version })
-    .filter((f) => !isVerificationReportPath(f) && !isSharedPlanningDoc(f, sharedRoots));
+  const declared = canonicalizeCoveredFiles(coveredFiles, { version });
+  // #6811: the candidate relocation that claims the most declared paths.
+  const claims = (r: PhaseRelocation): number =>
+    declared.filter((f) => restUnder(f, r.from) !== null || (r.scopeFrom !== null && restUnder(f, r.scopeFrom) !== null)).length;
+  let relocation: PhaseRelocation | null = null;
+  let bestClaims = 0;
+  for (const candidate of relocations) {
+    const n = claims(candidate);
+    if (n > bestClaims) {
+      relocation = candidate;
+      bestClaims = n;
+    }
+  }
+  // The digest was tried under every shared-root set an emitter could have
+  // used, and none reproduced it, so which one the emitter used is unknown: a
+  // file hashed under any of them may be what moved it.
+  const sharedRootSets = relocation !== null
+    ? emitterSharedRootSets(ctx, relocation.from, version)
+    : [emittedSharedRoots(ctx, phaseDir, null, null, version), ...unmovedEmitterSharedRootSets(ctx, phaseDir, version)];
+  const kept = declared.filter(
+    (f) => !isVerificationReportPath(f) && !sharedRootSets.every((roots) => isSharedPlanningDoc(f, roots)),
+  );
+  // A v1 report can declare both a planning document and its archived copy,
+  // which `relocatedRel` reads in its place.
+  const files = relocation === null
+    ? kept
+    : Array.from(new Set(kept.map((f) => relocatedRel(ctx, f, relocation)))).sort();
   if (files.length === 0) return [];
   const reportRel = toPosix(path.relative(projectRoot, reportPath));
   let commitTimes: Map<string, number>;
@@ -1460,6 +1730,16 @@ function locatePhaseReport(phaseDir: string, fsImpl: FsLike, convention?: string
   const status = reportStatusOf(fm, filePath);
   if (status === null) return { kind: 'missing' };
   return { kind: 'status', status, filePath, fm };
+}
+
+/**
+ * #7455: whether this phase's own report says `passed`, stale or not.
+ * `readVerificationStatus` answers `stale` for some `gaps_found` and
+ * `human_needed` reports too, so `stale` alone does not say the phase passed.
+ */
+function phaseReportSaysPassed(phaseDir: string, convention?: string | null): boolean {
+  const located = locatePhaseReport(phaseDir, defaultFsImpl, convention);
+  return located.kind === 'status' && located.status === VERIFICATION_STATUS.PASSED;
 }
 
 /**
@@ -2071,11 +2351,9 @@ function readVerificationStatus(
     // change keeps its own semantics rather than going stale on upgrade. An
     // unknown version parses to `null`, which `computeCoveredDigest`
     // refuses (returns `null`), so the compare below fails closed.
-    const storedVersion =
-      hasWellFormedFingerprint && typeof coveredDigestVal === 'string'
-        ? parseFingerprintVersion(coveredDigestVal)
-        : null;
-    if (!hasWellFormedFingerprint || storedVersion === null) {
+    const storedDigest = hasWellFormedFingerprint && typeof coveredDigestVal === 'string' ? coveredDigestVal : null;
+    const storedVersion = storedDigest === null ? null : parseFingerprintVersion(storedDigest);
+    if (!hasWellFormedFingerprint || storedDigest === null || storedVersion === null) {
       isStale = true;
     } else if (storedVersion >= 3) {
       // #5095 (R1): the v3+ digest is computed over the declared set UNIONED
@@ -2083,24 +2361,28 @@ function readVerificationStatus(
       // fingerprinting already moves the digest itself, so the separate
       // live-directory re-scan (`uncoveredCurrentArtifacts`) is redundant
       // for v3+ and is not run.
-      isStale =
-        computeCoveredDigest(opts.ctx, coveredFilesVal, storedVersion, { phaseDir }) !== coveredDigestVal;
+      // #6811: a phase directory moved since the report was written is
+      // recomputed as it was emitted (`storedDigestMatches`).
+      const check = storedDigestMatches(opts.ctx, phaseDir, coveredFilesVal, storedVersion, storedDigest);
+      isStale = !check.matches;
       if (isStale) {
         const moved = coveredFilesMovedSinceReport(
           opts.ctx, phaseDir, located.filePath, coveredFilesVal, storedVersion, fsImpl, phaseCleanCommitTimesMs,
+          check.relocations,
         );
         if (moved.length > 0) staleDetail = { uncovered: [], moved, digestMoved: true };
       }
     } else {
-      // v1/v2: unchanged — the digest alone cannot see a plan/summary that
-      // was never declared, so the live-directory re-scan still runs.
-      const digestMoved =
-        computeCoveredDigest(opts.ctx, coveredFilesVal, storedVersion, { phaseDir }) !== coveredDigestVal;
+      // v1/v2: the digest alone cannot see a plan/summary that was never
+      // declared, so the live-directory re-scan still runs.
+      const check = storedDigestMatches(opts.ctx, phaseDir, coveredFilesVal, storedVersion, storedDigest);
+      const digestMoved = !check.matches;
       const uncovered = uncoveredCurrentArtifacts(phaseDir, coveredFilesVal);
       isStale = digestMoved || uncovered === null || uncovered.length > 0;
       const moved = digestMoved
         ? coveredFilesMovedSinceReport(
           opts.ctx, phaseDir, located.filePath, coveredFilesVal, storedVersion, fsImpl, phaseCleanCommitTimesMs,
+          check.relocations,
         )
         : [];
       if ((uncovered !== null && uncovered.length > 0) || moved.length > 0) {
@@ -2255,6 +2537,62 @@ function isPhaseComplete(
 }
 
 /**
+ * #6811: the phase directory a verb was given, spelled under
+ * `ctx.projectRoot`. The root comes from the process working directory, which
+ * the OS reports with links resolved (`/private/var/...` on macOS), or from
+ * `--cwd` or `--project-dir` as typed; an absolute argument keeps the caller's
+ * spelling (`/var/...`, a symlinked checkout path), so `path.relative` to the
+ * root would see it outside the project. Only the root prefix is re-spelled:
+ * the nearest ancestor whose realpath is the root's realpath becomes
+ * `ctx.projectRoot`, and the rest keeps its spelling, so a symlinked phase
+ * directory or `.planning` store below the root is still judged by the path
+ * the caller named. An argument with no such ancestor, or a path with no
+ * phase directory behind it (the `phase_dir_not_found` answer names it as
+ * given), resolves as before. The re-spelling serves the root-relative work
+ * only: `readStatusAsGiven` names a refused report in the caller's spelling.
+ */
+function phaseDirUnderRoot(ctx: ProjectContext, phaseDirArg: string): string {
+  const phaseDir = path.resolve(ctx.projectRoot, phaseDirArg);
+  const root = path.resolve(ctx.projectRoot);
+  if (isContainedIn(phaseDir, root) || isPhaseDirNotFound(defaultFsImpl, phaseDir)) return phaseDir;
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {
+    return phaseDir;
+  }
+  const tail: string[] = [];
+  for (let dir = phaseDir; ; ) {
+    try {
+      if (fs.realpathSync(dir) === realRoot) return path.join(root, ...tail.reverse());
+    } catch {
+      // A missing or unreadable component: keep walking up.
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return phaseDir;
+    tail.push(path.basename(dir));
+    dir = parent;
+  }
+}
+
+/**
+ * #6811: `readVerificationStatus` over the phase directory the caller named,
+ * judged under `phaseDirUnderRoot`'s spelling. A report refused for an
+ * out-of-set `status` is named in the caller's spelling, as it was before the
+ * re-spelling: the same file, under the path the caller gave.
+ */
+function readStatusAsGiven(ctx: ProjectContext, phaseDirArg: string): VerificationStatusResult {
+  const given = path.resolve(ctx.projectRoot, phaseDirArg);
+  const phaseDir = phaseDirUnderRoot(ctx, phaseDirArg);
+  try {
+    return readVerificationStatus(phaseDir, { runtime: resolveRuntime(ctx.projectRoot), ctx });
+  } catch (err) {
+    if (!(err instanceof VerificationStatusError) || phaseDir === given) throw err;
+    throw new VerificationStatusError(err.rawStatus, path.join(given, path.relative(phaseDir, err.file)));
+  }
+}
+
+/**
  * CLI command handler: resolve phaseDir against cwd, call readVerificationStatus,
  * emit via io.output().
  *
@@ -2265,8 +2603,8 @@ function isPhaseComplete(
  * no `error` field — so `--pick status` prints it and the run is not
  * DEGRADED), not a failure.
  *
- * @param cwd         - Current working directory (used to resolve phaseDirArg).
- * @param phaseDirArg - Phase directory path (absolute or relative to cwd).
+ * @param ctx         - The dispatched project context; `ctx.projectRoot` resolves phaseDirArg.
+ * @param phaseDirArg - Phase directory path (absolute or relative to `ctx.projectRoot`).
  * @param raw         - Whether to emit raw (non-JSON) output.
  */
 function cmdVerificationStatus(ctx: ProjectContext, phaseDirArg: string | undefined, raw: boolean): void {
@@ -2274,9 +2612,7 @@ function cmdVerificationStatus(ctx: ProjectContext, phaseDirArg: string | undefi
     error('phase directory required for verification.status');
     return;
   }
-  const phaseDir = path.resolve(ctx.projectRoot, phaseDirArg);
-  const result = readVerificationStatus(phaseDir, { runtime: resolveRuntime(ctx.projectRoot), ctx });
-  output(result, raw);
+  output(readStatusAsGiven(ctx, phaseDirArg), raw);
 }
 
 // ─── The all-plans-summarized decision (#6096) ───────────────────────────────────
@@ -2359,23 +2695,23 @@ function planIndexSkipFacts(planIndex: unknown): { blockedSkip: boolean; notRead
  * already decides. A `--phase-marked` value other than `true` (including an empty one: `jq` prints nothing for an
  * unknown phase) is not marked. An unknown token is an error, never ignored.
  */
-function parseAllSummarizedFacts(tokens: readonly string[]): AllSummarizedFacts | { error: string } {
-  const facts: AllSummarizedFacts = { filterActive: false, blockedSkip: false, notReadySkip: false, phaseMarked: false };
-  let planIndexArg: string | undefined;
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    if (token === '--filter-active') {
-      facts.filterActive = true;
-    } else if (token === '--phase-marked' || token === '--plan-index') {
-      const value = tokens[i + 1];
-      if (value === undefined || (value.startsWith('--') && token === '--phase-marked')) return { error: `${token} needs a value` };
-      if (token === '--phase-marked') facts.phaseMarked = value === 'true';
-      else planIndexArg = value;
-      i += 1;
-    } else {
-      return { error: `unknown option ${io.formatDiagnosticToken(token)}` };
-    }
-  }
+function parseAllSummarizedFacts(
+  tokens: readonly string[],
+): AllSummarizedFacts | { error: string; exitReason?: ErrorReasonValue } {
+  const parsed = parseNamedArgs([...tokens], specFor('verification.all-summarized'));
+  if (!parsed.ok) return { error: parsed.reason, exitReason: parsed.exitReason };
+  // The last occurrence of a repeated flag wins.
+  const last = (flag: string): string | undefined => {
+    const values = parsed.data[flag] as string[];
+    return values[values.length - 1];
+  };
+  const facts: AllSummarizedFacts = {
+    filterActive: parsed.data['filter-active'] === true,
+    blockedSkip: false,
+    notReadySkip: false,
+    phaseMarked: last('phase-marked') === 'true',
+  };
+  const planIndexArg = last('plan-index');
   if (planIndexArg === undefined) {
     return facts.filterActive ? facts : { error: '--plan-index is required unless --filter-active is given' };
   }
@@ -2395,22 +2731,23 @@ function parseAllSummarizedFacts(tokens: readonly string[]): AllSummarizedFacts 
  * result when the decision needed it, so a caller can `--pick decision` and, for `present-route`, read
  * `next_action` / `next_command` from the same call. The three plan-index exits never read the report.
  */
-function cmdVerificationAllSummarized(ctx: ProjectContext, phaseDirArg: string | undefined, tokens: string[], raw: boolean): void {
-  if (!phaseDirArg) {
+function cmdVerificationAllSummarized(ctx: ProjectContext, args: string[], raw: boolean): void {
+  const facts = parseAllSummarizedFacts(args);
+  // The phase directory is the first word after the verb, wherever the flags are.
+  const [phaseDirArg] = positionalWords(args, specFor('verification.all-summarized'), 2);
+  if (!phaseDirArg && !('error' in facts && facts.exitReason !== undefined)) {
     error('phase directory required for verification.all-summarized');
     return;
   }
-  const facts = parseAllSummarizedFacts(tokens);
   if ('error' in facts) {
-    error(`verification.all-summarized: ${facts.error}`);
+    error(`verification.all-summarized: ${facts.error}`, facts.exitReason);
     return;
   }
   if (facts.filterActive || facts.blockedSkip || facts.notReadySkip) {
     output({ decision: decideAllSummarized(facts, null) }, raw);
     return;
   }
-  const phaseDir = path.resolve(ctx.projectRoot, phaseDirArg);
-  const result = readVerificationStatus(phaseDir, { runtime: resolveRuntime(ctx.projectRoot), ctx });
+  const result = readStatusAsGiven(ctx, phaseDirArg);
   output({ decision: decideAllSummarized(facts, result), ...result }, raw);
 }
 
@@ -2443,6 +2780,8 @@ function cmdVerificationResolveFile(ctx: ProjectContext, phaseDirArg: string | u
     error('phase directory required for verification.resolve-file');
     return;
   }
+  // Not phaseDirUnderRoot: this verb relates nothing to the root, and the path
+  // it prints keeps the caller's spelling (#4187 parity with status).
   const phaseDir = path.resolve(ctx.projectRoot, phaseDirArg);
   if (isPhaseDirNotFound(defaultFsImpl, phaseDir)) {
     output(
@@ -2472,9 +2811,9 @@ function cmdVerificationResolveFile(ctx: ProjectContext, phaseDirArg: string | u
 }
 
 /**
- * #4623: parse the argv tokens after `verification.fingerprint <phaseDir>`
- * into a covered-file list. The router hands over a raw positional slice,
- * so every `--files`-style form other `gsd-tools` verbs accept (`commit
+ * #4623: parse the argv tokens after `verification.fingerprint` into a
+ * covered-file list: the words first, then the `--files` values. A list of
+ * covered files is a set (the digest canonicalizes it), so every `--files`-style form other `gsd-tools` verbs accept (`commit
  * --files a b`, `docs/CLI-TOOLS.md`) used to reach `computeCoveredDigest`
  * with the literal token `--files` — or an unsplit `"a,b"` — as a covered
  * path, and the whole command failed closed with "a covered file is
@@ -2494,39 +2833,25 @@ function cmdVerificationResolveFile(ctx: ProjectContext, phaseDirArg: string | u
  * a mis-typed flag must not fail as "file missing" again. (`--raw` never
  * reaches here; the CLI entry point splices it out before routing.)
  */
-function parseFingerprintFileArgs(tokens: readonly string[]): { files: string[] } | { error: string } {
-  const files: string[] = [];
-  const EMPTY_VALUE = '--files requires at least one path for verification.fingerprint (a path, or a comma-separated list)';
-  const splitList = (value: string): string[] =>
-    value
+function parseFingerprintFileArgs(
+  tokens: readonly string[],
+): { files: string[] } | { error: string; exitReason?: ErrorReasonValue } {
+  const spec = specFor('verification.fingerprint');
+  const parsed = parseNamedArgs([...tokens], spec);
+  if (!parsed.ok) return { error: parsed.reason, exitReason: parsed.exitReason };
+  const files = positionalWords([...tokens], spec, 0);
+  for (const value of parsed.data['files'] as string[]) {
+    const list = value
       .split(',')
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
-    if (token === '--files') {
-      const value = tokens[i + 1];
-      if (value === undefined || value.startsWith('--')) {
-        return { error: '--files requires a value for verification.fingerprint (a path, or a comma-separated list)' };
-      }
-      const list = splitList(value);
-      // An empty or all-comma value is a usage error, never a silent no-op —
-      // the caller would otherwise meet the generic zero-files error and go
-      // looking for a missing path.
-      if (list.length === 0) return { error: EMPTY_VALUE };
-      files.push(...list);
-      i++;
-    } else if (token.startsWith('--files=')) {
-      const list = splitList(token.slice('--files='.length));
-      if (list.length === 0) return { error: EMPTY_VALUE };
-      files.push(...list);
-    } else if (token.startsWith('--')) {
-      return {
-        error: `unknown flag ${token} for verification.fingerprint (covered files are bare positionals or --files <a[,b]>, repeatable)`,
-      };
-    } else {
-      files.push(token);
+    // An empty or all-comma value is a usage error, never a silent no-op —
+    // the caller would otherwise meet the generic zero-files error and go
+    // looking for a missing path.
+    if (list.length === 0) {
+      return { error: '--files requires at least one path for verification.fingerprint (a path, or a comma-separated list)' };
     }
+    files.push(...list);
   }
   return { files };
 }
@@ -2550,9 +2875,9 @@ function parseFingerprintFileArgs(tokens: readonly string[]): { files: string[] 
  *                       phase dir omitted, the first covered file used to be
  *                       taken as the phase dir and the rest hashed — a
  *                       plausible digest over the wrong set, at exit 0.
- * @param fileArgs    - The argv tokens after the phase dir, parsed by
- *                       `parseFingerprintFileArgs`: covered-input paths
- *                       relative to the project root, bare or via `--files`.
+ * @param args        - The command's argv. After the verb: the phase dir, then
+ *                       covered-input paths relative to the project root, bare
+ *                       or via `--files` (`parseFingerprintFileArgs`).
  * @param raw         - Whether to emit raw (non-JSON) output: just the
  *                       `covered_digest` string, so `VAR=$(gsd_run query
  *                       verification.fingerprint "$PHASE_DIR" ... --raw)` is
@@ -2567,17 +2892,19 @@ function parseFingerprintFileArgs(tokens: readonly string[]): { files: string[] 
  *                       plans/summaries) alongside the raw digest still
  *                       matches — the checker adds the identical union.
  */
-function cmdVerificationFingerprint(
-  ctx: ProjectContext,
-  phaseDirArg: string | undefined,
-  fileArgs: readonly string[],
-  raw: boolean,
-): void {
+function cmdVerificationFingerprint(ctx: ProjectContext, args: string[], raw: boolean): void {
+  const parsed = parseFingerprintFileArgs(args.slice(2));
+  // A refused flag is reported before the directory is looked at.
+  if ('error' in parsed && parsed.exitReason !== undefined) {
+    error(parsed.error, parsed.exitReason);
+    return;
+  }
+  const [phaseDirArg] = positionalWords(args, specFor('verification.fingerprint'), 2);
   if (!phaseDirArg) {
     error('phase directory required for verification.fingerprint');
     return;
   }
-  const phaseDir = path.resolve(ctx.projectRoot, phaseDirArg);
+  const phaseDir = phaseDirUnderRoot(ctx, phaseDirArg);
   let phaseDirIsDir = false;
   try {
     phaseDirIsDir = fs.statSync(phaseDir).isDirectory();
@@ -2590,12 +2917,12 @@ function cmdVerificationFingerprint(
     );
     return;
   }
-  const parsed = parseFingerprintFileArgs(fileArgs);
   if ('error' in parsed) {
     error(parsed.error);
     return;
   }
-  const files = parsed.files;
+  // The first word is the phase directory, so it is not a covered file.
+  const files = parsed.files.slice(1);
   if (files.length === 0) {
     error('at least one covered file required for verification.fingerprint');
     return;
@@ -2868,27 +3195,12 @@ function isAllowedAuditTargetBasenameCI(basename: string): boolean {
  * `*-VALIDATION.md` file — the only two artifact kinds this command may
  * mutate.
  */
-function cmdVerificationAppendAudit(
-  ctx: ProjectContext,
-  fileArg: string | undefined,
-  argTokens: readonly string[],
-  raw: boolean,
-): void {
+function cmdVerificationAppendAudit(ctx: ProjectContext, args: string[], raw: boolean): void {
+  const spec = specFor('verification.append-audit');
+  const { heading, rows: rowsArg, date: dateArg } = parseNamedArgsOrExit(args, spec, error);
+  const [fileArg] = positionalWords(args, spec, 2);
   if (!fileArg) {
     error('file required for verification.append-audit');
-    return;
-  }
-  const { heading, rows: rowsArg, date: dateArg } = parseNamedArgsOrExit(
-    argTokens as string[],
-    { valueFlags: ['heading', 'rows', 'date'], positionals: 0 },
-    error,
-  );
-  if (!heading) {
-    error('--heading required for verification.append-audit');
-    return;
-  }
-  if (!rowsArg) {
-    error('--rows required for verification.append-audit');
     return;
   }
   let rows: Record<string, unknown>;
@@ -2957,6 +3269,7 @@ const verificationModule = {
   findStaleVerificationSummary,
   readVerificationStatus,
   isPhaseComplete,
+  phaseReportSaysPassed,
   cmdVerificationStatus,
   ALL_SUMMARIZED_DECISION,
   decideAllSummarized,

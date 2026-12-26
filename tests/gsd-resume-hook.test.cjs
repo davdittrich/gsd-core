@@ -12,12 +12,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const fc = require('./helpers/fast-check-setup.cjs');
 const { cleanup, waitFor } = require('./helpers.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
-const { PROBE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { runNode, runGit, requireExited } = require('./helpers/process-seam.cjs');
+const { runNode, runGit, runHook, requireExited, assertSeamExit, toSeamResult } = require('./helpers/process-seam.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const HOOK = path.join(ROOT, 'hooks', 'gsd-resume-hook.js');
@@ -71,7 +69,8 @@ const text = (result) => (result.output === null ? null : result.output.hookSpec
  * A scratch project with a role's handoff pair, a STATE.md and a fresh pending record for host pid 4242, plus the seams.
  * Options: role, autopause (project config), defaults (user defaults `autopause`), env, host, pending (null: none;
  * object: merged over the standard record), pendingAgeMs, md, state (null: no STATE.md), git, resumeStatus, commands,
- * commitStatus and commitStdout (what `query commit` exits with and prints).
+ * commitStatus and commitStdout (what `query commit` exits with and prints), from (the event's cwd, as
+ * `(project) => dir`; default the project) and startDir (CLAUDE_PROJECT_DIR, as `(project) => value`; default unset).
  */
 function world(opts = {}) {
   const cwd = tmp();
@@ -98,7 +97,7 @@ function world(opts = {}) {
   }
   const events = [];
   const deps = {
-    env: opts.env || {},
+    env: { ...(opts.env || {}), ...(opts.startDir ? { CLAUDE_PROJECT_DIR: opts.startDir(cwd) } : {}) },
     home,
     now: () => NOW,
     host,
@@ -119,9 +118,54 @@ function world(opts = {}) {
     },
     gitState: (dir2, rels) => Object.fromEntries(rels.map((rel) => [rel, (opts.git && opts.git[rel]) || { tracked: true, clean: true }])),
   };
-  const input = { session_id: NEW_SID, cwd, hook_event_name: 'SessionStart', source: 'clear', ...(opts.input || {}) };
+  const eventCwd = opts.from ? opts.from(cwd) : cwd;
+  const input = { session_id: NEW_SID, cwd: eventCwd, hook_event_name: 'SessionStart', source: 'clear', ...(opts.input || {}) };
   return { cwd, home, dir, names, host, events, deps, input, run: () => hook.decide(input, deps) };
 }
+
+// #7314: the event's cwd follows the session's `cd`; CLAUDE_PROJECT_DIR keeps naming the directory it started in.
+describe('the session is outside its project (#7314)', () => {
+  const sub = (project) => {
+    const dir = path.join(project, 'src');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  for (const [place, from] of [['a subdirectory of the project', sub], ['another directory', () => tmp()]]) {
+    test(`movedClearResumesTheProject: from ${place}, claims and injects the project's handoff`, () => {
+      const w = world({ from, startDir: (project) => project, defaults: { claim_command: 'claim' } });
+      const injected = text(w.run());
+      assert.notEqual(injected, null);
+      assert.match(injected, /Next: execute plan 03/);
+      assert.equal(fs.existsSync(path.join(w.cwd, '.planning', w.names.json)), false, 'the slot is claimed');
+      assert.equal(fs.existsSync(path.join(w.dir, 'resumed.4242.json')), true);
+      assert.ok(w.events.length > 0);
+      for (const event of w.events) assert.equal(event.cwd, w.cwd, event.kind);
+      assert.equal(w.events.find((event) => event.kind === 'command').env.GSD_RESUME_CWD, w.cwd);
+      assert.equal(fs.existsSync(path.join(w.input.cwd, '.planning')), false);
+    });
+  }
+
+  for (const [label, options] of [['the resumed handoff', {}], ['the listing of unclaimed handoffs', { pending: null }]]) {
+    test(`movedTextNamesTheProject: ${label} begins with one sentence giving the cd command`, () => {
+      const itself = { startDir: (project) => project };
+      const moved = world({ ...options, ...itself, from: () => tmp() });
+      const [lead, ...rest] = text(moved.run()).split('\n');
+      assert.match(lead, /to which the handoff's paths and git state are relative/);
+      assert.ok(lead.endsWith(`: cd -- '${moved.cwd.replace(/'/g, "'\\''")}'`), lead);
+      // The same event from the project itself: the text as it always was.
+      const plain = text(world({ ...options, ...itself }).run());
+      assert.doesNotMatch(plain, /cd -- /);
+      assert.equal(rest.join('\n'), plain);
+    });
+  }
+
+  test('noStartDirectory: from another directory with autopause on in the project only, nothing is touched', () => {
+    const w = world({ from: () => tmp() });
+    const before = snapshot(w.cwd);
+    assert.equal(w.run().output, null);
+    assert.deepEqual(snapshot(w.cwd), before);
+  });
+});
 
 const planning = (w, name) => path.join(w.cwd, '.planning', name);
 
@@ -747,13 +791,13 @@ describe('never fails a session (ADR-7025 Decision 5)', () => {
   });
 
   function runScript(stdin, env) {
-    return spawnSync(process.execPath, [HOOK], { input: stdin, encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, env: isolatedEnv({ home: tmp(), override: { GSD_HOME: tmp(), ...env } }) });
+    return runHook(HOOK, [], { input: stdin, env: isolatedEnv({ home: tmp(), override: { GSD_HOME: tmp(), ...env } }) });
   }
 
   for (const [label, stdin] of [['empty stdin', ''], ['garbage', 'not json'], ['an array', '[]'], ['null', 'null'], ['a number', '5']]) {
     test(`scriptNeverExitsNonZero: ${label}`, () => {
       const r = runScript(stdin);
-      assert.equal(r.status, 0);
+      assertSeamExit(assert, r, 0);
       assert.equal(r.stdout, '');
     });
   }
@@ -763,7 +807,7 @@ describe('never fails a session (ADR-7025 Decision 5)', () => {
     write(path.join(cwd, '.planning', 'config.json'), { autopause: { enabled: false } });
     const before = snapshot(cwd);
     const r = runScript(JSON.stringify({ session_id: 's1', cwd, hook_event_name: 'SessionStart', source: 'clear' }));
-    assert.equal(r.status, 0);
+    assertSeamExit(assert, r, 0);
     assert.equal(r.stdout, '');
     assert.deepEqual(snapshot(cwd), before);
   });
@@ -845,28 +889,213 @@ describe('registration', () => {
 
 // --- end to end: the real scripts under a launcher named `claude` (hostProcess is null on win32 by design) ---------
 /**
- * Whether the real `hostProcess()` identifies a launcher whose executable is a symlink named `claude` on this
- * machine. It fails closed by design (null when the process table cannot be read), so an environment whose lookup
- * returns null cannot run the cycle: the block is skipped there and the reason carries what the lookup returned.
+ * The launcher's first line. `hostProcess()` matches a process's command name, and Linux reports the main thread's
+ * name there (`MainThread` on Node 24, `node-MainThread` on Node 26), not the `claude` symlink the launcher was started
+ * through, so on Linux the launcher names itself `claude`. macOS reports the executable path, which already ends in
+ * the symlink's name, so the launcher keeps its default title there (#7081).
  */
-function hostLookupVerdict() {
-  if (process.platform === 'win32') return 'hostProcess returns null on win32 (documented degraded mode)';
+const SHARED_LIB = path.join(ROOT, 'hooks', 'lib', 'autopause-shared.js');
+/** The launcher scripts spawn their own children through the process seam too, so a child that did not finish fails. */
+const PROCESS_SEAM = path.join(__dirname, 'helpers', 'process-seam.cjs');
+
+const LAUNCHER_PRELUDE = process.platform === 'linux' ? "process.title = 'claude';\n" : '';
+
+/** A `claude` launcher: an executable symlink named `claude` and `body` as its script, behind the prelude. */
+function launcher(body) {
   const bin = tmp();
   fs.symlinkSync(process.execPath, path.join(bin, 'claude'));
-  const probe = path.join(bin, 'probe.js');
-  fs.writeFileSync(probe, `
-    const { spawnSync } = require('node:child_process');
-    const r = spawnSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(require(process.argv[1]).hostProcess()))', ${JSON.stringify(path.join(__dirname, '..', 'hooks', 'lib', 'autopause-shared.js'))}], { encoding: 'utf8' });
-    process.stdout.write(r.stdout);
-  `);
-  const r = spawnSync(path.join(bin, 'claude'), [probe], { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, env: isolatedEnv({ home: tmp() }) });
-  const found = r.status === 0 ? JSON.parse(r.stdout || 'null') : null;
-  return found !== null && Number.isInteger(found.pid) ? null : `hostProcess() returned ${r.stdout || `nothing (exit ${r.status}: ${r.stderr})`} under a launcher named claude on ${process.platform}`;
+  const script = path.join(bin, 'launcher.js');
+  fs.writeFileSync(script, LAUNCHER_PRELUDE + body);
+  return { claude: path.join(bin, 'claude'), script };
 }
-const unsupported = hostLookupVerdict();
-const e2e = unsupported === null ? {} : { skip: unsupported };
 
-describe('end to end: pause, clear, resume on a scratch git project', e2e, () => {
+/**
+ * What the real `hostProcess()` resolves for a child of a `claude` launcher on this machine: `{ launcherPid, found }`.
+ * Both spawns go through the process seam with its default backstop as the only bound, and a child that did not finish
+ * or failed throws, which fails the file: a broken probe must not read as "no host" and skip the block.
+ */
+function probeHostLookup() {
+  const { claude, script } = launcher(`
+    const { runNode, requireExited } = require(${JSON.stringify(PROCESS_SEAM)});
+    const r = requireExited(runNode(['-e', 'process.stdout.write(JSON.stringify(require(process.argv[1]).hostProcess()))', ${JSON.stringify(SHARED_LIB)}]), 'the hostProcess() child');
+    if (r.exitCode !== 0) throw new Error('the hostProcess() child exited ' + r.exitCode + ': ' + r.stderr);
+    process.stdout.write(JSON.stringify({ launcherPid: process.pid, found: JSON.parse(r.stdout) }));
+  `);
+  return readHostProbe(runHook(script, [], { interpreter: claude, env: isolatedEnv({ home: tmp() }) }));
+}
+
+/** The probe's answer from the launcher's process-seam result; throws unless the launcher exited 0. */
+function readHostProbe(r) {
+  assertSeamExit(assert, requireExited(r, 'the claude launcher probe'), 0, 'the claude launcher probe');
+  const out = JSON.parse(r.stdout);
+  return { launcherPid: out.launcherPid ?? null, found: out.found ?? null };
+}
+
+/**
+ * Whether a `psReadProc(pid)` child's process-seam result shows a readable process-table row. The reader returns null
+ * when it cannot read the table, so a parsed row without `ppid` or `started` is the one skip; a reader that did not
+ * finish, failed or printed no JSON throws.
+ */
+function tableReadableFrom(r) {
+  assertSeamExit(assert, requireExited(r, 'the process-table reader'), 0, 'the process-table reader');
+  const row = JSON.parse(r.stdout);
+  return row !== null && typeof row === 'object' && Number.isInteger(row.ppid) && Number.isFinite(row.started);
+}
+
+const HOST_VERDICT = Object.freeze({ WIN32: 'win32', NOT_FOUND: 'not-found', OTHER_PROCESS: 'other-process' });
+
+/**
+ * Whether the end-to-end block can run: null when the host lookup resolved the launcher itself, else why not. The
+ * hooks key their records on the host pid and the block asserts the launcher's pid, so any other host (an outer
+ * Claude Code session running the suite) cannot run the cycle and skips. The lookup fails closed by design (null when
+ * the process table cannot be read), and win32 is its documented degraded mode.
+ */
+function hostLookupVerdict({ platform, found, launcherPid }) {
+  if (platform === 'win32') return { kind: HOST_VERDICT.WIN32, foundPid: null };
+  const foundPid = found !== null && typeof found === 'object' && Number.isInteger(found.pid) ? found.pid : null;
+  if (foundPid === null) return { kind: HOST_VERDICT.NOT_FOUND, foundPid: null };
+  return foundPid === launcherPid ? null : { kind: HOST_VERDICT.OTHER_PROCESS, foundPid };
+}
+
+function skipReason(verdict, probe) {
+  if (verdict.kind === HOST_VERDICT.WIN32) return 'hostProcess returns null on win32: ADR-7025 Decision 3 fails closed and win32 has no process-table reader, so the cycle degrades to the pause request and the unclaimed-handoff listing';
+  if (verdict.kind === HOST_VERDICT.OTHER_PROCESS) return `hostProcess() resolved pid ${verdict.foundPid}, not the claude launcher (pid ${probe.launcherPid}), on ${process.platform}: an outer claude process is the host`;
+  return `hostProcess() resolved no host under a launcher named claude on ${process.platform}`;
+}
+
+const E2E_DISPOSITION = Object.freeze({ RUN: 'run', SKIP: 'skip', FAIL: 'fail' });
+
+/**
+ * What the file does with the end-to-end block for a verdict. Under `CI` on Linux the block must run, so a lookup that
+ * resolved no host or another process is FAIL, which throws at load: a skip there would report green having executed
+ * nothing (TESTING-STANDARDS.md, "A skip for a missing host tool is announced, and a host can make it fail"). Local
+ * runs, an empty `CI`, macOS and win32 keep the announced skip.
+ */
+function e2eDisposition(verdict, { platform = process.platform, env = process.env } = {}) {
+  if (verdict === null) return E2E_DISPOSITION.RUN;
+  if (platform === 'linux' && env.CI) return E2E_DISPOSITION.FAIL;
+  return E2E_DISPOSITION.SKIP;
+}
+
+const hostProbe = process.platform === 'win32' ? { launcherPid: null, found: null } : probeHostLookup();
+const verdict = hostLookupVerdict({ platform: process.platform, found: hostProbe.found, launcherPid: hostProbe.launcherPid });
+const disposition = e2eDisposition(verdict);
+if (disposition === E2E_DISPOSITION.FAIL) throw new Error(`under CI on linux the end-to-end block must run, not skip: ${skipReason(verdict, hostProbe)}`);
+const e2eSkip = disposition === E2E_DISPOSITION.SKIP ? skipReason(verdict, hostProbe) : false;
+
+describe('the end-to-end support probe (#7081)', () => {
+  test('hostLookupVerdictSameProcess: the launcher itself resolved as the host supports the block', () => {
+    assert.equal(hostLookupVerdict({ platform: 'linux', found: { pid: 4321 }, launcherPid: 4321 }), null);
+  });
+
+  test('hostLookupVerdictOtherProcess: an outer claude resolved instead of the launcher skips, naming the pid found', () => {
+    assert.deepEqual(hostLookupVerdict({ platform: 'linux', found: { pid: 1234 }, launcherPid: 4321 }), { kind: HOST_VERDICT.OTHER_PROCESS, foundPid: 1234 });
+  });
+
+  test('hostLookupVerdictNotFound: no host, or a probe that printed no pid, skips', () => {
+    for (const found of [null, undefined, {}, { pid: '4321' }]) {
+      assert.deepEqual(hostLookupVerdict({ platform: 'linux', found, launcherPid: 4321 }), { kind: HOST_VERDICT.NOT_FOUND, foundPid: null });
+    }
+  });
+
+  test('hostLookupVerdictWin32: the documented degraded mode skips', () => {
+    assert.deepEqual(hostLookupVerdict({ platform: 'win32', found: null, launcherPid: 4321 }), { kind: HOST_VERDICT.WIN32, foundPid: null });
+  });
+
+  const notFound = Object.freeze({ kind: HOST_VERDICT.NOT_FOUND, foundPid: null });
+  const otherProcess = Object.freeze({ kind: HOST_VERDICT.OTHER_PROCESS, foundPid: 1234 });
+
+  test('e2eDispositionCiLinux: under CI on Linux a lookup that resolved no host or another process fails the file instead of skipping', () => {
+    for (const v of [notFound, otherProcess]) {
+      assert.equal(e2eDisposition(v, { platform: 'linux', env: { CI: 'true' } }), E2E_DISPOSITION.FAIL);
+    }
+  });
+
+  test('e2eDispositionAnnouncedSkip: off CI, with an empty CI, on macOS and on win32 the block keeps its announced skip', () => {
+    const cases = [
+      [notFound, 'linux', {}],
+      [otherProcess, 'linux', {}],
+      [notFound, 'linux', { CI: '' }],
+      [notFound, 'darwin', { CI: 'true' }],
+      [otherProcess, 'darwin', { CI: 'true' }],
+      [{ kind: HOST_VERDICT.WIN32, foundPid: null }, 'win32', { CI: 'true' }],
+    ];
+    for (const [v, platform, env] of cases) {
+      assert.equal(e2eDisposition(v, { platform, env }), E2E_DISPOSITION.SKIP);
+    }
+  });
+
+  test('e2eDispositionRun: the launcher resolved as the host runs the block, under CI or not', () => {
+    for (const env of [{}, { CI: 'true' }]) {
+      assert.equal(e2eDisposition(null, { platform: 'linux', env }), E2E_DISPOSITION.RUN);
+    }
+  });
+
+  /** Process-seam results in the shapes a real spawn returns. */
+  const seam = Object.freeze({
+    exited: (status, stdout = '', stderr = '') => toSeamResult({ status, signal: null, stdout, stderr }),
+    killed: () => toSeamResult({ status: null, signal: 'SIGKILL', stdout: '', stderr: '' }),
+    timedOut: () => toSeamResult({ status: null, signal: 'SIGTERM', error: Object.assign(new Error('spawnSync ETIMEDOUT'), { code: 'ETIMEDOUT' }), stdout: '', stderr: '' }),
+  });
+
+  test('hostProbeLauncherNotFinished: a killed or timed-out launcher fails the probe instead of reading as no host', () => {
+    for (const r of [seam.killed(), seam.timedOut()]) {
+      assert.throws(() => readHostProbe(r), /did not run to completion/);
+    }
+  });
+
+  test('hostProbeLauncherFailed: a launcher that exits non-zero fails the probe instead of reading as no host', () => {
+    assert.throws(() => readHostProbe(seam.exited(1, '', 'the hostProcess() child did not run to completion')), /expected exit 0/);
+  });
+
+  test('hostProbeLauncherAnswered: a launcher that exits 0 reports its own pid and the host found', () => {
+    for (const found of [{ pid: 4321 }, null]) {
+      const probe = readHostProbe(seam.exited(0, JSON.stringify({ launcherPid: 4321, found })));
+      assert.equal(probe.launcherPid, 4321);
+      assert.deepEqual(probe.found, found);
+    }
+  });
+
+  test('tableReadableReaderNotFinished: a process-table reader that did not finish, failed or printed no JSON fails instead of skipping', () => {
+    const refusals = [
+      [seam.killed(), /the process-table reader did not run to completion/],
+      [seam.timedOut(), /the process-table reader did not run to completion/],
+      [seam.exited(1), /expected exit 0; got [^\n]* — the process-table reader/],
+      [seam.exited(0, 'not json'), SyntaxError],
+    ];
+    for (const [r, refusal] of refusals) {
+      assert.throws(() => tableReadableFrom(r), refusal);
+    }
+  });
+
+  test('tableReadableRow: a parsed row skips only when it lacks ppid or started', () => {
+    assert.equal(tableReadableFrom(seam.exited(0, JSON.stringify({ ppid: 1, comm: 'claude', started: 5 }))), true);
+    for (const row of [null, { ppid: 1, comm: 'claude', started: null }, { comm: 'claude', started: 5 }]) {
+      assert.equal(tableReadableFrom(seam.exited(0, JSON.stringify(row))), false);
+    }
+  });
+
+  /**
+   * Whether the hooks' own process-table reader sees a process here: the lookup reads each ancestor's parent, start and
+   * command name through it, so a machine where it cannot cannot resolve any host. It runs in a child behind the
+   * process seam's bound, since `ps` itself has none.
+   */
+  function processTableReadable() {
+    if (process.platform !== 'linux') return false;
+    return tableReadableFrom(runNode(['-e', 'process.stdout.write(JSON.stringify(require(process.argv[1]).psReadProc(process.pid)))', SHARED_LIB], { env: isolatedEnv({ home: tmp() }) }));
+  }
+  const tableReadable = processTableReadable();
+  test('linuxLauncherIsTheHost: on Linux the real lookup resolves the test launcher itself, so the block runs', { skip: tableReadable ? false : 'Linux with a readable process table only' }, () => {
+    const probe = probeHostLookup();
+    assert.equal(Number.isInteger(probe.launcherPid), true);
+    assert.equal(probe.found?.pid, probe.launcherPid);
+  });
+});
+
+// A skipped describe registers none of its children, so the skip is announced as a named skipped test (TESTING-STANDARDS.md).
+if (e2eSkip) test(`end-to-end resume-hook tests skipped on this host: ${e2eSkip}`, { skip: e2eSkip }, () => {});
+
+describe('end to end: pause, clear, resume on a scratch git project', { skip: e2eSkip }, () => {
   /** The detached clear stub appends its line after the pause hook returns; read until it has, in bounded attempts. */
   async function clearedRoles(log, count) {
     const read = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split(/\r?\n/).filter(Boolean).sort() : []);
@@ -876,8 +1105,8 @@ describe('end to end: pause, clear, resume on a scratch git project', e2e, () =>
 
   const git = (cwd, ...args) => {
     const emptyConfig = emptyGitConfig();
-    const r = spawnSync('git', args, { cwd, timeout: PROBE_TIMEOUT_MS, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: isolatedEnv({ home: tmp(), override: { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_SYSTEM: emptyConfig } }) });
-    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    const r = runGit(args, { cwd, env: isolatedEnv({ home: tmp(), override: { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_SYSTEM: emptyConfig } }) });
+    assertSeamExit(assert, r, 0, `git ${args.join(' ')}`);
     return r.stdout;
   };
 
@@ -905,23 +1134,20 @@ describe('end to end: pause, clear, resume on a scratch git project', e2e, () =>
    * give files a modification time after the host started (the pause hook's "newer than the session" floor).
    */
   function underClaude(steps) {
-    const bin = tmp();
-    fs.symlinkSync(process.execPath, path.join(bin, 'claude'));
-    const launcher = path.join(bin, 'launcher.js');
-    fs.writeFileSync(launcher, `
-      const { spawnSync } = require('node:child_process');
+    const { claude, script } = launcher(`
+      const { runNode, requireExited } = require(${JSON.stringify(PROCESS_SEAM)});
       const fs = require('node:fs');
       const out = [];
       for (const s of JSON.parse(process.argv[2])) {
         const later = new Date(Date.now() + 5000);
         for (const f of s.touch || []) fs.utimesSync(f, later, later);
-        const r = spawnSync(process.execPath, [s.script], { input: JSON.stringify(s.payload), encoding: 'utf8', cwd: s.cwd, env: s.env });
-        out.push({ status: r.status, stdout: r.stdout, stderr: r.stderr });
+        const r = requireExited(runNode([s.script], { input: JSON.stringify(s.payload), cwd: s.cwd, env: s.env }), s.script);
+        out.push({ status: r.exitCode, stdout: r.stdout, stderr: r.stderr });
       }
       process.stdout.write(JSON.stringify({ pid: process.pid, out }));
     `);
-    const r = spawnSync(path.join(bin, 'claude'), [launcher, JSON.stringify(steps)], { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, env: steps[0].env });
-    assert.equal(r.status, 0, r.stderr);
+    const r = requireExited(runHook(script, [JSON.stringify(steps)], { interpreter: claude, env: steps[0].env }), 'the claude launcher');
+    assertSeamExit(assert, r, 0, 'the claude launcher');
     return JSON.parse(r.stdout);
   }
 
@@ -989,5 +1215,42 @@ describe('end to end: pause, clear, resume on a scratch git project', e2e, () =>
     assert.deepEqual(snapshot(planningFile(cwd, 'autopause')).sort(), [
       `pending.${alpha.pid}.claimed.json`, `pending.${beta.pid}.claimed.json`, `resumed.${alpha.pid}.json`, `resumed.${beta.pid}.json`,
     ].sort());
+  });
+
+  // #7314: every event carries a cwd outside the project; only CLAUDE_PROJECT_DIR names it.
+  test('e2eMovedSession: pause request, handoff, clear and resume happen in the project, nothing is written outside', async () => {
+    const cwd = project(['alpha']);
+    const outside = tmp();
+    const home = tmp();
+    const bridgeDir = tmp();
+    const log = clearStub(home);
+    const names = shared.handoffPairNames('alpha');
+    const handoff = [planningFile(cwd, names.json), planningFile(cwd, names.md)];
+    // Older than the host process, so the first Stop finds no settled pair and asks for the pause.
+    const earlier = new Date(Date.now() - 3_600_000);
+    for (const file of handoff) fs.utimesSync(file, earlier, earlier);
+    write(path.join(cwd, '.planning', 'sessions', 'old-m.json'), { session_id: 'old-m', role_id: 'alpha' });
+    write(path.join(bridgeDir, 'claude-ctx-old-m.json'), { session_id: 'old-m', used_pct: 90, timestamp: Math.floor(Date.now() / 1000) });
+    const env = isolatedEnv({
+      home,
+      claudeConfigDir: path.join(home, '.claude'),
+      override: { GSD_HOME: home, CLAUDE_PROJECT_DIR: cwd, TMPDIR: bridgeDir, TEMP: bridgeDir, TMP: bridgeDir },
+    });
+    const stop = { script: PAUSE_HOOK, cwd: outside, env, payload: { session_id: 'old-m', cwd: outside, hook_event_name: 'Stop', stop_hook_active: false } };
+    const result = underClaude([
+      stop,
+      { ...stop, touch: handoff },
+      { script: HOOK, cwd: outside, env, payload: { session_id: 'new-m', cwd: outside, hook_event_name: 'SessionStart', source: 'clear' } },
+    ]);
+    const [request, clear, resume] = result.out;
+    for (const step of result.out) assert.equal(step.status, 0, step.stderr);
+    const asked = JSON.parse(request.stdout);
+    assert.equal(asked.decision, 'block');
+    assert.ok(asked.reason.endsWith(`: cd -- '${cwd.replace(/'/g, "'\\''")}'`), asked.reason);
+    assert.equal(clear.stdout, '');
+    assert.deepEqual(await clearedRoles(log, 1), ['alpha']);
+    assert.match(JSON.parse(resume.stdout).hookSpecificOutput.additionalContext, /role alpha: next is plan 03/);
+    assert.equal(fs.existsSync(planningFile(cwd, `autopause/resumed.${result.pid}.json`)), true);
+    assert.deepEqual(snapshot(outside), []);
   });
 });

@@ -57,7 +57,6 @@ import { posixNormalize } from './shell-command-projection.cjs';
 // positional `isGlobal` boundary (see its doc comment in install-scope.cts
 // for why the projection is centralized rather than eliminated).
 import { isGlobalScope, scopeRank, validateScopeId, SCOPE_ORDER, type InstallScope } from './install-scope.cjs';
-import { hostBehaviorsFor } from './runtime-name-policy.cjs';
 
 // In .cts (CommonJS output) files, `require` is available as a global.
 const _require: NodeRequire = require;
@@ -278,6 +277,42 @@ function installedManifestIsComplete(
   }
 }
 
+/**
+ * The error `resolveSourceProvider` throws carries this `code` and a `reason` (#6331).
+ * `MANIFEST_UNREADABLE`: global scope, the installed corpus directories are present and
+ * readable, but gsd-file-manifest.json is missing or not a JSON object, so nothing can vouch
+ * for that corpus. `SOURCE_UNAVAILABLE`: any other case, a missing corpus included.
+ */
+const RUNTIME_SURFACE_SOURCE_UNAVAILABLE = Object.freeze({
+  CODE: 'ERR_RUNTIME_SURFACE_SOURCE_UNAVAILABLE',
+  MANIFEST_UNREADABLE: 'installed_manifest_unreadable',
+  SOURCE_UNAVAILABLE: 'source_unavailable',
+} as const);
+
+/** The `reason` of a Runtime Surface source-unavailable error, or null for any other value. */
+function runtimeSurfaceSourceUnavailableReason(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  const tagged = error as Error & { code?: unknown; reason?: unknown };
+  if (tagged.code !== RUNTIME_SURFACE_SOURCE_UNAVAILABLE.CODE) return null;
+  return typeof tagged.reason === 'string' ? tagged.reason : null;
+}
+
+/**
+ * True when the manifest is missing or cannot be read as a JSON object (#6331). A symlink out
+ * of the config dir is not taken for a missing manifest.
+ */
+function installedManifestUnreadable(runtimeConfigDir: string): boolean {
+  const manifestPath = path.join(runtimeConfigDir, 'gsd-file-manifest.json');
+  let stat: ReturnType<ReturnType<typeof installFs>['lstatSync']>;
+  try {
+    stat = installFs().lstatSync(manifestPath);
+  } catch {
+    return true; // absent, or not even reachable: nothing vouches for the corpus
+  }
+  if (stat.isSymbolicLink() && !isPhysicallyConfinedTo(runtimeConfigDir, manifestPath)) return false;
+  return installerMigrations.readInstallManifest(runtimeConfigDir).manifestVersion === null;
+}
+
 function providerHasRequiredClasses(
   provider: RuntimeSurfaceSourceProvider,
   required: ReadonlySet<RuntimeSurfaceSourceClass>,
@@ -384,6 +419,9 @@ function resolveSourceProvider(
 ): RuntimeSurfaceSourceProvider {
   const required = new Set(requiredClasses);
   let rejectedInstalled: RuntimeSurfaceSourceProvider | null = null;
+  // #6331: global scope only — without a readable manifest the installed corpus is unverified,
+  // not missing, when its directories pass the structural check the marker and package pass.
+  let installedUnverified = (): boolean => false;
   if (required.size === 0) {
     return { kind: 'package', commandsRoot: '', agentsRoot: '' };
   }
@@ -396,6 +434,8 @@ function resolveSourceProvider(
     };
     if (providerHasRequiredClasses(installed, required, true, runtimeConfigDir)) return installed;
     rejectedInstalled = installed;
+    installedUnverified = () => installedManifestUnreadable(runtimeConfigDir) &&
+      providerHasRequiredClasses(installed, required, true);
 
     const marker = markerProvider(runtimeConfigDir);
     if (marker && !providersShareRequiredRoots(marker, installed, required) && providerHasRequiredClasses(marker, required, marker.kind !== 'package')) {
@@ -416,9 +456,17 @@ function resolveSourceProvider(
     }
   }
 
-  throw new Error(
-    `Runtime Surface source is unavailable or incomplete for ${[...required].sort().join('+')}; ` +
-    'install or upgrade gsd-core before materializing this surface.',
+  throw Object.assign(
+    new Error(
+      `Runtime Surface source is unavailable or incomplete for ${[...required].sort().join('+')}; ` +
+      'install or upgrade gsd-core before materializing this surface.',
+    ),
+    {
+      code: RUNTIME_SURFACE_SOURCE_UNAVAILABLE.CODE,
+      reason: installedUnverified()
+        ? RUNTIME_SURFACE_SOURCE_UNAVAILABLE.MANIFEST_UNREADABLE
+        : RUNTIME_SURFACE_SOURCE_UNAVAILABLE.SOURCE_UNAVAILABLE,
+    },
   );
 }
 
@@ -702,6 +750,12 @@ function convertedAgentsKind(
         // (content) ignore the extra positional arg. Mirrors skillsKind's scope
         // threading (#1173).
         converter = (content) => rawConverter(content, isGlobalScope(scope));
+        if (converterName === 'convertClaudeAgentToAntigravityAgent') {
+          // #6906: the antigravity agent converter takes the resolved config dir as its
+          // 3rd positional so converted bodies reference the dir the payload landed in.
+          const antigravityConverter = rawConverter as unknown as (content: string, isGlobal: boolean, configDir?: string) => string;
+          converter = (content) => antigravityConverter(content, isGlobalScope(scope), configDir);
+        }
         if (converterName === 'convertClaudeAgentToTraeAgent') {
           // #5715: the Trae agent converter needs the prefix the path-rewrite step
           // already emitted, so it can leave it alone.
@@ -810,7 +864,7 @@ function skillsKind(
     prefix,
     converter: converterName,
     stage: (resolved) => {
-      const realConverter = _resolveNamedConverter(converterName, 'skills') as (content: string, skillName: string, runtime: string, cmdNames: string[], isGlobal: boolean) => string;
+      const realConverter = _resolveNamedConverter(converterName, 'skills') as (content: string, skillName: string, runtime: string, cmdNames: string[], isGlobal: boolean, configDir?: string) => string;
       // Compute cmdNames once per stage call for performance (#3583).
       // Extra trailing args are ignored by converters that don't need them. The
       // isGlobal flag is the 5th positional (NOT the 3rd): the 3rd positional is
@@ -835,8 +889,11 @@ function skillsKind(
       // tilde-path prose here would get silently mangled by that later pass;
       // it must run AFTER it instead, once the `@`-include is in its final
       // rewritten shape.
+      // #6906: `configDir` is the 6th positional so the antigravity converter can
+      // target the RESOLVED global dir (env override / probe-picked sibling); the
+      // other skill converters take at most five args and ignore it.
       const wrappedConverter = (content: string, skillName: string): string =>
-        realConverter(content, skillName, runtime, cmdNames, isGlobal);
+        realConverter(content, skillName, runtime, cmdNames, isGlobal, configDir);
       return stageSkillsForRuntimeAsSkills(sourceRootFor(sourceContext, 'commands'), resolved, wrappedConverter, prefix, nested, capabilityRegistry);
     },
   };
@@ -946,7 +1003,7 @@ interface ArtifactLayoutDescriptor {
 
 /** Lazy registry accessor — mirrors pattern from 5b/5c (runtime-homes.cts). */
 interface RegistryLike {
-  runtimes: Record<string, { runtime?: { artifactLayout?: ArtifactLayoutDescriptor; hostBehaviors?: Record<string, unknown> } }>;
+  runtimes: Record<string, { runtime?: { artifactLayout?: ArtifactLayoutDescriptor } }>;
 }
 
 function getRegistry(): RegistryLike {
@@ -960,14 +1017,9 @@ function getRegistry(): RegistryLike {
  * twin shares its canonical's `name:`). #6887: excluding here, not in the
  * install copy loop, gives the install plan, the standalone agents installer
  * and applySurface one agent set. `undefined` when there is nothing to exclude.
- *
- * DEPRECATED ALIAS (#6973): `hostBehaviors.skipCompactAgents === true` still
- * adds `.compact.md` for one release, then the key is removed; no shipped
- * descriptor sets it.
  */
-function agentExcludeSuffixes(entry: ArtifactKindDescriptor, runtime: string, registry: RegistryLike): string[] | undefined {
+function agentExcludeSuffixes(entry: ArtifactKindDescriptor): string[] | undefined {
   const suffixes = [...(entry.excludeSuffixes ?? [])];
-  if (hostBehaviorsFor(runtime, registry).skipCompactAgents === true) suffixes.push('.compact.md');
   return suffixes.length > 0 ? suffixes : undefined;
 }
 
@@ -975,7 +1027,7 @@ function agentExcludeSuffixes(entry: ArtifactKindDescriptor, runtime: string, re
  * Map a single ArtifactKindDescriptor entry to an ArtifactKind using the
  * matching builder function. Mirrors the hand-built calls in the old switch.
  */
-function dispatchKindEntry(entry: ArtifactKindDescriptor, runtime: string, configDir: string, scope: 'local' | 'global', capabilityRegistry: CapabilityRegistryForSkills | undefined, sourceContext: SourceResolutionContext, registry: RegistryLike): ArtifactKind {
+function dispatchKindEntry(entry: ArtifactKindDescriptor, runtime: string, configDir: string, scope: 'local' | 'global', capabilityRegistry: CapabilityRegistryForSkills | undefined, sourceContext: SourceResolutionContext): ArtifactKind {
   const { kind, destSubpath, prefix, nesting, converter } = entry;
   const nested = nesting === 'nested';
 
@@ -988,7 +1040,7 @@ function dispatchKindEntry(entry: ArtifactKindDescriptor, runtime: string, confi
       break;
 
     case 'agents': {
-      const excludeSuffixes = agentExcludeSuffixes(entry, runtime, registry);
+      const excludeSuffixes = agentExcludeSuffixes(entry);
       result = converter == null
         ? agentsKind(destSubpath, prefix, configDir, sourceContext, excludeSuffixes)
         : convertedAgentsKind(destSubpath, prefix, converter, configDir, sourceContext, scope, excludeSuffixes, runtime);
@@ -1083,7 +1135,7 @@ function resolveRuntimeArtifactLayoutFromRegistry(
     required,
     authority: scope === 'local' ? 'compatible' : 'runtime',
   };
-  const kinds: ArtifactKind[] = entries.map((entry) => dispatchKindEntry(entry, runtime, configDir, scope, capabilityRegistry, sourceContext, registry));
+  const kinds: ArtifactKind[] = entries.map((entry) => dispatchKindEntry(entry, runtime, configDir, scope, capabilityRegistry, sourceContext));
 
   return { runtime, configDir, scope, kinds };
 }
@@ -1440,4 +1492,4 @@ function resolveAdvertisedNewProject(runtime: string, scope: InstallScope): Adve
 }
 
 // getInstallExports removed in ADR-1508 / #1511 Phase 2 (last upward .cts→install.js dep).
-export = { resolveRuntimeArtifactLayout, resolveRuntimeArtifactLayoutFromRegistry, findInstallSourceRoot, resolveTriggerSurface, resolveAdvertisedNewProject, isNamespacedByDir, composeCommandFilename };
+export = { resolveRuntimeArtifactLayout, resolveRuntimeArtifactLayoutFromRegistry, findInstallSourceRoot, RUNTIME_SURFACE_SOURCE_UNAVAILABLE, runtimeSurfaceSourceUnavailableReason, resolveTriggerSurface, resolveAdvertisedNewProject, isNamespacedByDir, composeCommandFilename };

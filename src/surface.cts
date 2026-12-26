@@ -34,9 +34,13 @@ import path from 'node:path';
 import { platformWriteSync, posixNormalize } from './shell-command-projection.cjs';
 import { hostBehaviorsFor } from './runtime-name-policy.cjs';
 import { armArgsNonce, disarmArgsNonce, readInstalledNonce } from './args-terminator.cjs';
+import { recordManifestFileHashesResult, tryFileHash, type RewrittenFile } from './install-manifest-record.cjs';
+import { tryWithinRootLexical } from './security.cjs';
 import { PACKAGE_NAME } from './package-identity.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import installProfiles = require('./install-profiles.cjs');
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- install-engine is an `export =` module, which only `import x = require` can name (#6331)
+import installEngine = require('./install-engine.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import testHomeGuard = require('./real-home-guard.cjs');
 
@@ -60,7 +64,7 @@ const {
 import { CLUSTERS } from './clusters.cjs';
 import type { ClusterMap } from './clusters.cjs';
 // #2870: `isGlobalScope` centralizes the `scope === 'global'` boolean
-// projection `applySurface` needs at `_computePathPrefix`'s `isGlobal:
+// projection `applySurface` needs at `computePathPrefix`'s `isGlobal:
 // boolean` boundary (see its doc comment in install-scope.cts for why the
 // projection is centralized rather than eliminated).
 import { isGlobalScope } from './install-scope.cjs';
@@ -385,6 +389,62 @@ function resolveSurface(runtimeConfigDir: string, manifest: Map<string, string[]
 // ---------------------------------------------------------------------------
 
 /**
+ * What applySurface writes to stderr when re-recording install-manifest hashes fails (#6331),
+ * so the next install may report the re-staged files as local patches.
+ */
+const MANIFEST_RECORD_WARNINGS = Object.freeze({
+  conflict: 'surface: gsd-file-manifest.json changed while skills were re-staged (a concurrent install?), '
+    + 'so their hashes were not re-recorded. The next install may report those skills as locally '
+    + 'modified and back them up to gsd-local-patches/.\n',
+  unavailable: 'surface: gsd-file-manifest.json could not be read or written after skills were re-staged, '
+    + 'so their hashes were not re-recorded. The next install may report those skills as locally '
+    + 'modified and back them up to gsd-local-patches/.\n',
+});
+
+/**
+ * #6331: the install manifest entries for files under the destinations a
+ * surface apply is about to sync, each with its pre-sync hash, for
+ * recordManifestFileHashes. Keys resolve through resolveManifestKeyPath, the
+ * resolver the installer's local-patch scan uses, so a hostile key, a symlink
+ * and a Codex skills root outside the config dir are handled the same way.
+ * Empty when the manifest is absent or not the documented shape.
+ */
+function manifestEntriesUnder(layout: Layout, kinds: readonly { dest: string }[]): RewrittenFile[] {
+  let files: unknown;
+  try {
+    files = (JSON.parse(fs.readFileSync(path.join(layout.configDir, INSTALL_MANIFEST_FILE_NAME), 'utf8')) as Record<string, unknown>)?.['files'];
+  } catch {
+    return [];
+  }
+  if (!files || typeof files !== 'object' || Array.isArray(files)) return [];
+  const redirect = installEngine.manifestSkillsRedirect(layout.runtime, layout, layout.configDir);
+  // Lexical containment: the dests are not realpath-resolved by the sync either.
+  const dests = kinds.map((k) => path.resolve(k.dest));
+  const entries: RewrittenFile[] = [];
+  for (const key of Object.keys(files)) {
+    // The destination test runs on the lexical path the key names, before the
+    // resolver's per-component lstat walk, so a key outside every synced
+    // destination costs no lstat (#6331). The redirect is chosen as the
+    // resolver chooses it: the config-dir path is missing and the redirected
+    // one exists. The resolver can still refuse a redirect that crosses a
+    // symlink and fall back to the missing config-dir path; that path has no
+    // pre-apply hash, so the recorder never writes its entry.
+    const rel = installEngine.normalizeInstallRelativePath(key);
+    if (rel === null) continue;
+    let lexical = path.resolve(layout.configDir, rel);
+    if (redirect && rel.startsWith(redirect.prefix) && !fs.existsSync(lexical)) {
+      const redirected = path.resolve(redirect.root, rel.slice(redirect.prefix.length));
+      if (fs.existsSync(redirected)) lexical = redirected;
+    }
+    if (!dests.some((d) => tryWithinRootLexical(lexical, d) !== null)) continue;
+    const ref = installEngine.resolveManifestKeyPath(layout.configDir, key, redirect);
+    if (ref === null) continue;
+    entries.push({ path: ref.fullPath, preHash: tryFileHash(ref.fullPath), key });
+  }
+  return entries;
+}
+
+/**
  * Re-stage the active surface using the resolved layout.
  * Iterates layout.kinds and syncs each artifact kind to its destination.
  */
@@ -435,7 +495,7 @@ function applySurface(runtimeConfigDir: string, layout: Layout, manifest: Map<st
   // (unlike the old inline `undefined === 'global'`, which silently
   // evaluated to `false`) — the default is what makes an undefined scope
   // resolve to `'global'` here, exactly as it did before. `isGlobalScope`
-  // then projects the defaulted value to the boolean `_computePathPrefix`'s
+  // then projects the defaulted value to the boolean `computePathPrefix`'s
   // existing `isGlobal: boolean` API requires.
   const _isGlobal = isGlobalScope(layout.scope ?? 'global');
   const _isOpencode = hostBehaviorsFor(layout.runtime).opencodePathPrefix === true;
@@ -444,7 +504,7 @@ function applySurface(runtimeConfigDir: string, layout: Layout, manifest: Map<st
   // A later gsd-tools surface apply runs in another process, so it must reuse
   // the persisted, root-relative prefix the installer actually emitted.
   const _relativeIncludePrefix = readRelativeIncludePrefix(runtimeConfigDir);
-  const _pathPrefix = runtimeArtifactConversion._computePathPrefix({ isGlobal: _isGlobal, isOpencode: _isOpencode, isWindowsHost: _isWindowsHost, resolvedTarget: _resolvedTarget, homeDir: _homeDir, projectRelative: !_isGlobal && typeof _relativeIncludePrefix === 'string', projectRelativePath: _relativeIncludePrefix, localDirName: runtimeArtifactConversion._localIncludeDirName(layout.runtime) });
+  const _pathPrefix = runtimeArtifactConversion.computePathPrefix({ isGlobal: _isGlobal, isOpencode: _isOpencode, isWindowsHost: _isWindowsHost, resolvedTarget: _resolvedTarget, homeDir: _homeDir, projectRelative: !_isGlobal && typeof _relativeIncludePrefix === 'string', projectRelativePath: _relativeIncludePrefix, localDirName: runtimeArtifactConversion._localIncludeDirName(layout.runtime) });
   const _attribution = opts?.resolveAttribution ? opts.resolveAttribution(layout.runtime) : undefined;
   // #2875 Part 2 (row I1): layout.configDir is this call's install root.
   const agentCtx: AgentCtx = { runtime: layout.runtime, pathPrefix: _pathPrefix, attribution: _attribution, targetDir: layout.configDir };
@@ -515,8 +575,36 @@ function applySurface(runtimeConfigDir: string, layout: Layout, manifest: Map<st
     // successfully. A missing source provider therefore leaves both artifacts
     // and the persisted surface state untouched.
     retiredArtifactCleanup.pruneRetiredRuntimeArtifacts(layout.runtime, layout.configDir);
-    for (const item of stagedKinds) {
-      _syncGsdDir(item.staged, item.dest, item.kind, skillManifest, layout.runtime);
+    // #6331: the sync rewrites installed files the install manifest records
+    // (a capability's new skill text after `capability set`). Re-record the
+    // ones GSD still owned, as `effort sync --apply` does (#5683), or the next
+    // install reports them as local patches.
+    // Recorded in a finally, so a sync that fails part-way still records the
+    // destinations it finished. An entry under a destination the sync failed
+    // in or never reached keeps its entry: its file may have been edited
+    // meanwhile, and recording that edit would hide it from the next install.
+    const recordedBeforeSync = manifestEntriesUnder(layout, stagedKinds);
+    const finished = new Set<string>();
+    try {
+      for (const item of stagedKinds) {
+        _syncGsdDir(item.staged, item.dest, item.kind, skillManifest, layout.runtime);
+        finished.add(path.resolve(item.dest));
+      }
+    } finally {
+      const dests = stagedKinds.map((item) => path.resolve(item.dest));
+      const reached = recordedBeforeSync.filter((entry) => {
+        // Recorded only when the entry is under at least one destination and every destination
+        // it is under finished. An entry under no destination (a redirect the resolver refused,
+        // which fell back to a config-dir path) is excluded here, not left to its null preHash.
+        const matching = dests.filter((d) => tryWithinRootLexical(entry.path, d) !== null);
+        return matching.length > 0 && matching.every((d) => finished.has(d));
+      });
+      const recorded = recordManifestFileHashesResult(layout.configDir, reached);
+      if (recorded === 'conflict') {
+        process.stderr.write(MANIFEST_RECORD_WARNINGS.conflict);
+      } else if (recorded === 'unavailable' && reached.length > 0) {
+        process.stderr.write(MANIFEST_RECORD_WARNINGS.unavailable);
+      }
     }
 
     if (hasCandidateState) {
@@ -539,7 +627,8 @@ function applySurface(runtimeConfigDir: string, layout: Layout, manifest: Map<st
  *
  * Removes every directory in `skillsDir` that is GSD-owned but NOT listed
  * in `retainedNames`. User-owned dirs (not matching the GSD ownership criteria)
- * are always preserved.
+ * are always preserved. A user-owned dir (isUserOwnedSkillDir) is kept before
+ * any criterion below, and named on stderr when it carries the capability marker.
  *
  * Ownership criteria:
  *   - Non-empty prefix (e.g. 'gsd-'): dir name starts with that prefix AND
@@ -551,10 +640,9 @@ function applySurface(runtimeConfigDir: string, layout: Layout, manifest: Map<st
  *     that match the prefix but satisfy NEITHER are treated as user-owned and
  *     preserved — this prevents data loss for user-created gsd-* directories.
  *     A warning is written to stderr when such a dir is encountered.
- *   - Empty prefix (Hermes): dir name appears as a canonical skill stem in the
- *     manifest. User dirs not in the manifest are preserved. (Hermes does not
- *     yet stage third-party capability skills, so the marker check does not
- *     apply on this path.)
+ *   - Empty prefix: dir name appears as a canonical skill stem in the
+ *     manifest. User dirs not in the manifest are preserved. (No runtime
+ *     declares an empty prefix today; the marker check does not apply here.)
  *   - Empty prefix without manifest, or manifest not a Map: conservative; no
  *     dirs are removed.
  *
@@ -563,8 +651,8 @@ function applySurface(runtimeConfigDir: string, layout: Layout, manifest: Map<st
  *
  * @param skillsDir        directory that contains the gsd-STEM sub-dirs
  * @param retainedNames    set of directory names to keep (e.g. 'gsd-help')
- * @param prefix           GSD dir prefix, e.g. 'gsd-' (or '' for Hermes)
- * @param manifest         optional; required for Hermes empty-prefix case
+ * @param prefix           GSD dir prefix, e.g. 'gsd-' (or '')
+ * @param manifest         optional; required for the empty-prefix case
  *                         and for manifest-membership gate in prefixed case.
  *                         Must be a Map; any other type is treated as missing.
  */
@@ -583,7 +671,26 @@ function pruneSkillDirs(skillsDir: string, retainedNames: Set<string>, prefix: s
 
   for (const entry of fs.readdirSync(skillsDir)) {
     const entryPath = path.join(skillsDir, entry);
-    if (!fs.statSync(entryPath).isDirectory()) continue;
+    // A link that cannot be followed (dangling, or looping) is not a directory
+    // GSD wrote, and it must not end the prune.
+    let isDirectory: boolean;
+    try {
+      isDirectory = fs.statSync(entryPath).isDirectory();
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (code !== 'ENOENT' && code !== 'ELOOP') {
+        process.stderr.write(`surface: cannot stat ${entryPath}, leaving it (${code})\n`);
+      }
+      continue;
+    }
+    if (!isDirectory) continue;
+
+    // The user's own dir is never pruned, whatever marker an older install left
+    // in it: generate-dev-preferences rewrites SKILL.md there with the user's text.
+    if (installProfiles.isUserOwnedSkillDir(entry)) {
+      installProfiles.warnMarkedUserSkillDir(entryPath);
+      continue;
+    }
 
     let isGsdOwned: boolean;
     if (prefix !== '') {
@@ -838,4 +945,5 @@ export = {
   // Exported for testing and for callers that need stand-alone pruning
   pruneSkillDirs,
   _syncGsdDir,
+  MANIFEST_RECORD_WARNINGS,
 };

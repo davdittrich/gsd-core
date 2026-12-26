@@ -99,7 +99,7 @@ Some verbs return a companion result alongside the key, which is the shape that 
 clearest:
 
 ```console
-$ gsd-tools roadmap get-phase --phase 1      # no ROADMAP.md
+$ gsd-tools roadmap get-phase 1              # no ROADMAP.md
 {
   "found": false,
   "error": "ROADMAP.md not found"
@@ -149,7 +149,7 @@ fi
    the JSON object rather than bare text — but eleven sites do pass one and behave differently.
    Do not infer either behavior from `--raw` alone; check the verb.
 3. **Not every degraded result is an absent artifact.** A missing required argument is reported the
-   same way — `gsd-tools state add-blocker` with no `--text` returns `{"error":"text required"}` and
+   same way — `gsd-tools state resolve-blocker` with no `--text` returns `{"error":"text required"}` and
    exits 0. So is unusable input: `gsd-tools state advance-plan` against a STATE.md it cannot parse
    returns an `{"error": …}` naming the plan-position shapes it accepts (the list is derived from
    `STATE_FIELD_SCHEMA.current_plan.acceptedShapes`, so do not quote it verbatim), also exit
@@ -187,7 +187,7 @@ caller, byte-identical to pre-#3912 behavior. See
 ### `error(message, reason)`
 
 `error()`'s `reason` argument now maps onto a declared outcome name (`USAGE`, `NO_INPUT`,
-`UNAVAILABLE`, `INTERNAL`, or `FAIL`) via a fixed table over all 27 `ERROR_REASON` members.
+`UNAVAILABLE`, `INTERNAL`, or `FAIL`) via a fixed table over every `ERROR_REASON` member.
 
 - **Under `v1`, the mapping is recorded but never projected.** `error()` still throws
   `ExitError(1)` unconditionally, exactly as before — stderr and the exit code are byte-identical to
@@ -282,6 +282,15 @@ text (unstable).
 | `usage` | `--pick` flag used without a following value |
 | `usage` | Version flag (`--version`, `-v`) which gsd-tools never accepts |
 | `usage` | Top-level no-args invocation (usage text) |
+| `usage` | A declared command given a flag it does not take, a positional word it does not take, a required flag missing, a flag without the value it needs, or a `single` flag twice (see [the rejection table](CLI-TOOLS.md#command-flags-and-the-cli-surface-manifest)) |
+| `usage` | `init` phase verbs, `state` and `phase` commands given two different phases in one call; `init todos` given two different areas |
+| `usage` | A `phase` subcommand given a flag it does not take (`phase <verb> does not support --x`, `--json` on `phase insert` included), and `init` phase verbs given `--phase` without a value |
+
+The commands of the `init`, `state`, `phase`, `phases`, `roadmap`, `verify`, `validate`, `verification`, `milestone` and `audit` families are declared since #6088: an undeclared flag or a stray word there is refused instead of ignored, and `phase <verb> does not support --x` and a missing `init … --phase` value report `usage` where they reported `unknown`. A message that the handler itself raises after parsing, such as `phase number required (positional or --phase N)`, keeps the reason it had.
+
+The `quick-batch`, `claude-orchestration`, `refactor`, `graphify` and `check` families are declared since #6089 and refuse an undeclared flag or a stray word with `usage`. A handler's own message keeps its reason, such as `refactor_usage` or `emit-workflow requires --waves <path>` (`unknown`).
+
+Every remaining command is declared since #6090 and refuses an undeclared flag, a stray word, or a flag without the value it needs. The reason is `usage`, except for `windows`, which reports `windows_usage`. A `worktree` refusal exits 2; `worktree base-check` given a bad `--mode` or `--observed-fork-base` now answers that way too, with no stack trace.
 
 ### `--pick <field>` errors (ADR-3473 §8.4, #3884)
 
@@ -290,14 +299,20 @@ text (unstable).
 | `pick_field_absent` | `--pick <field>` names a field that does not exist in the command's JSON output (missing key, out-of-range index, a partially-missing dotted path, or a non-object JSON root) — see [CLI-TOOLS.md's `--pick` contract](CLI-TOOLS.md#--pick-field-contract) |
 | `pick_output_not_json` | `--pick <field>` is combined with a command whose output is not JSON (including `--raw` output) |
 
-### Config errors (`config-get`, `config-set`, `config-ensure-section`)
+### Config errors (`config-get`, `config-set`, `config-ensure-section`, `config-save-defaults`)
 
 | Code | When emitted |
 |------|-------------|
 | `config_key_not_found` | `config-get` for a key that is absent from the config file |
 | `config_no_file` | Config operation when `.planning/config.json` does not exist |
-| `config_parse_failed` | Config file exists but is not valid JSON |
-| `config_invalid_key` | `config-set` for a key outside the allowed whitelist |
+| `config_parse_failed` | Config file exists but is not valid JSON, or `config-get --all` / `config-set` / `config-set-model-profile` / `migrate-config` find that it does not hold a JSON object (an array, a string, a number or `null`); `config-set`, `config-set-model-profile` and `migrate-config` also refuse one that is not valid UTF-8; these commands also report a file they cannot read; also `config-save-defaults` for `__proto__`, `prototype` or `constructor` as an entry the schema accepts (`model_overrides.constructor`, `agent_skills.constructor`), which the prototype-pollution guard then refuses. Where the schema accepts no such key (a setting or section name, an entry of `models` or `phase_commit_docs`) they are unknown keys (`config_invalid_key`) |
+| `usage` | `config-save-defaults` for settings that are not one JSON object (an empty or blank argument included), that give both spellings of one setting (`commit_docs` and `planning.commit_docs`), or that give `commit_docs` or `search_gitignored`, under either spelling, a value that is neither a boolean nor `null` (an object that holds only empty objects, `{}` included, sets nothing and is not refused), or `parallelization` a value that is neither a boolean, an object nor `null`, a malformed number such as `context_window`, an extra argument, or an unknown flag; nothing is written. A `commit_docs`, `search_gitignored` or `parallelization` refused for its type carries `key`, `expected` (the accepted types besides `null`) and `got` (the value as text) (#5681) |
+| `config_invalid_key` | `config-set` for a key outside the allowed whitelist; `config-save-defaults` for a key that is not a known setting, is written dotted (`workflow.research` rather than nested), or gives a section a scalar. The error carries `key`, and `suggestion` for a known misspelling; for a dotted key or a scalar section it carries `verb`, the command that refused it, and for a scalar section `expected` (`["object"]`) |
+| `config_defaults_invalid` | `config-save-defaults` when `$GSD_HOME/.gsd/defaults.json` exists but cannot be read (for example, permission denied), is not a regular file (a FIFO or device), is larger than 1 MiB, is not valid JSON, is not a JSON object, is a link whose target cannot be resolved, disappears while it is read, or is nested too deeply to merge into; the store is left as it was (#5681, #5759) |
+| `config_defaults_write_failed` | `config-save-defaults` when writing the merged store fails, or when the merged store, written as 2-space JSON, would be larger than 1 MiB; the store is left as it was (#5681, #5759) |
+| `config_defaults_lock_unavailable` | `config-save-defaults` when the installer lock on `$GSD_HOME/.gsd/` cannot be taken within 30 s, for example while another install or save holds it; the error carries `lock_path`, `holder_pid` when the lock names an owner, and `holder_since` when it records one. The message says to remove the lock file when no install or save is running (a lock that names no owner is never reclaimed) or, when it names an owner, when that pid is not running. Nothing is written (#5681) |
+| `lock_unavailable` | A command that writes under `.planning/` cannot take its `.lock` file: a running process holds it, it cannot be read, or it cannot be created. The message says which and names the file. Nothing is written (#7517) |
+| `config_defaults_lock_release_failed` | `config-save-defaults` saved the store but could not release the lock; the error carries `saved`, `created`, `path` and `skipped` (#5681) |
 
 ### Phase / workflow errors
 
@@ -305,6 +320,15 @@ text (unstable).
 |------|-------------|
 | `phase_not_found` | Phase directory lookup returns no match |
 | `summary_no_planning` | Summary operation when no `.planning/` directory exists |
+| `quick_resume_not_found` | `init.quick --resume <slug>` found no quick task directory named `<quick_id>-<slug>` (or a legacy `YYYYMMDD-<slug>` or three-digit `NNN-<slug>`) |
+| `quick_resume_ambiguous` | `init.quick --resume <slug>` found more than one task directory for the slug; `matches` lists them, sorted, and nothing is picked |
+| `review_scope_plan_not_found` | `review-scope select` was given a `--plans` id that no live plan of the phase has; `missing` lists every such id and `available` the phase's plan ids |
+| `review_scope_plan_ambiguous` | `review-scope select` was given a short plan id that matches more than one plan; `token` is the id and `matches` the plans it names |
+| `review_scope_plan_name_clash` | two plan files in the phase have the same id after Unicode (NFC) normalization; any `review-scope select`, scoped or not, refuses before reading a plan. `plan` and `matches` name them, and the message lists each file with non-ASCII escaped as `\uXXXX` and tagged `NFC`, `NFD` or `neither NFC nor NFD`; rename one |
+| `review_scope_empty` | `review-scope select` with `--gaps` and/or `--unexecuted` selected no plan; `scope` names the filter |
+| `review_scope_unreadable` | `review-scope select` could not list or read the phase's plans, or a plan is a symbolic link, resolves outside the phase directory, is not a regular file, exceeds 1 MiB or has an id outside letters, combining marks, digits, `.`, `_`, `+`, `/`, `-`, or holding an invisible (default-ignorable) character (`plan` names it); or `review-scope carry` or `append` could not read `--reviews-file` or `--block-file` as a regular file of at most 4 MiB |
+| `review_scope_append_refused` | `review-scope append` will not append the carried block: `--reviews-file` or `--block-file` is missing, `REVIEWS.md` already ends in a carried prior-review section, holds another prior-review marker line outside a code block, or ends inside an unclosed code block, or the result would not read back with exactly the block's entries; the file is unchanged |
+| `review_scope_write_failed` | `review-scope append` could not replace `--reviews-file` with the appended text; the file is unchanged |
 | `plans_no_line` | `state begin-phase --plans N` on a STATE.md with no `Total Plans in Phase:` field and no `Plan:` line in `## Current Position` to record the count; nothing is written. Add the field, or run without `--plans`. |
 | `verification_status_invalid` | A phase's `*-VERIFICATION.md` frontmatter `status` is outside the closed set `passed \| gaps_found \| human_needed` (for example `verified`, `Passed`, `stale`, or a non-string value). Emitted, with stdout empty, by every surface that reads the report — `verification status`, `phase uat-passed`, `phase complete`, `roadmap analyze`, `state sync`, `planning inspect`, `init *`, `smart-entry`, `audit-open`, `audit-uat`. The message names the report file, the value, and the accepted values, and states the recovery: set the report's `status:` to an accepted value, or delete the report and re-run the phase's verification. `validate health` reports the file as warning `W030` instead (#5118) |
 

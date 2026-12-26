@@ -12,10 +12,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const { cleanup } = require('./helpers.cjs');
-const { PROBE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
+const { runHook, assertSeamExit } = require('./helpers/process-seam.cjs');
 
 const MONITOR = path.join(__dirname, '..', 'hooks', 'gsd-context-monitor.js');
 const { buildMessage } = require(MONITOR);
@@ -104,7 +103,7 @@ describe('buildMessage with autopause on', () => {
 });
 
 describe('the real script reads the autopause configuration', () => {
-  function run({ autopause, remaining = 30, defaults = null }) {
+  function run({ autopause, remaining = 30, defaults = null, from = null, startDir = null }) {
     const cwd = tmp();
     const tmpdir = tmp();
     const home = tmp();
@@ -121,14 +120,15 @@ describe('the real script reads the autopause configuration', () => {
       remaining_percentage: remaining,
       timestamp: Math.floor(Date.now() / 1000),
     }));
-    const r = spawnSync(process.execPath, [MONITOR], {
-      cwd,
-      input: JSON.stringify({ session_id: sid, cwd, hook_event_name: 'PostToolUse' }),
-      encoding: 'utf8',
-      timeout: PROBE_TIMEOUT_MS,
-      env: isolatedEnv({ home, override: { TMPDIR: tmpdir, TEMP: tmpdir, TMP: tmpdir, GSD_HOME: home } }),
+    const here = from === null ? cwd : from(cwd);
+    const override = { TMPDIR: tmpdir, TEMP: tmpdir, TMP: tmpdir, GSD_HOME: home };
+    if (startDir !== null) override.CLAUDE_PROJECT_DIR = startDir(cwd);
+    const r = runHook(MONITOR, [], {
+      cwd: here,
+      input: JSON.stringify({ session_id: sid, cwd: here, hook_event_name: 'PostToolUse' }),
+      env: isolatedEnv({ home, override }),
     });
-    assert.equal(r.status, 0, r.stderr);
+    assertSeamExit(assert, r, 0);
     return r.stdout === '' ? null : JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
   }
 
@@ -156,5 +156,23 @@ describe('the real script reads the autopause configuration', () => {
 
   test('enabled in the user defaults reaches the message', () => {
     assert.match(run({ autopause: null, defaults: { enabled: true } }), /Autopause is on/);
+  });
+
+  // #7314: the event's cwd follows the session's `cd`; CLAUDE_PROJECT_DIR keeps naming the project.
+  const sub = (project) => {
+    const dir = path.join(project, 'src');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  for (const [place, from] of [['a subdirectory of the project', sub], ['another directory', () => tmp()]]) {
+    test(`M9 from ${place} the project's autopause configuration reaches the message`, () => {
+      const msg = run({ autopause: { enabled: true, threshold_used_pct: 60 }, from, startDir: (project) => project });
+      assert.match(msg, /Autopause is on/);
+      assert.match(msg, /60%/);
+    });
+  }
+
+  test('M9b from another directory with no start directory there is no autopause text', () => {
+    assert.doesNotMatch(run({ autopause: { enabled: true }, from: () => tmp() }), /Autopause/);
   });
 });

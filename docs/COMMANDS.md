@@ -230,9 +230,9 @@ Research, plan, and verify a phase.
 | `--tdd` | TDD mode — planner applies `type: tdd` to eligible behavior-adding tasks so each begins with a failing test. Composable with `--mvp`: `--mvp --tdd` produces vertical slices where every behavior-adding task starts red-green. The leading `tracer` task also starts red under `--tdd`. |
 | `--granularity <coarse\|standard\|fine>` | Override the planning granularity for this invocation, ignoring config. Valid values: `coarse`, `standard`, `fine`. Takes precedence over `granularities.planning`, top-level `granularity`, and `planning.granularity` config. |
 
-**Smart-zone estimate report (#2631).** Every generated PLAN.md carries an optional `estimate` block (`{tokens, tasks, confidence}`). During the plan-check pass, `gsd-plan-checker` runs each plan's `estimate.tokens` through `estimate-check` against the configurable `workflow.smart_zone_tokens` budget (default `100000`) and reports the result; a plan above budget gets a concrete split recommendation. The report is **advisory and never blocks planning**, and it is skipped with `--skip-verify` since it runs inside the verification pass. `confidence` is derived from how many completed phases carry recorded actuals — `low` means fewer than three, so the figure is not yet calibrated for your project. See [ADR-2629](adr/2629-phase-effort-estimation-calibration.md).
+**Smart-zone estimate report (#2631).** Every generated PLAN.md carries an optional `estimate` block (`{tokens, tasks, confidence}`). During the plan-check pass, `gsd-plan-checker` runs each plan's `estimate.tokens` through `estimate-check` against the configurable `workflow.smart_zone_tokens` budget (default `100000`) and reports the result; a plan above budget gets a concrete split recommendation. The report is **advisory and never blocks planning**, and it is skipped with `--skip-verify` since it runs inside the verification pass. `confidence` is derived from how many plans carry actuals marked `basis: touched` — `low` means fewer than three, so the figure is not yet calibrated for your project. See [ADR-2629](adr/2629-phase-effort-estimation-calibration.md).
 
-**Prerequisites:** `.planning/ROADMAP.md` exists
+**Prerequisites:** `.planning/ROADMAP.md` exists, `jq` installed (the requirements coverage gate reads each plan's `requirements` frontmatter through it; without it the gate stops instead of reporting coverage)
 **Produces:** `{phase}-RESEARCH.md`, `{phase}-{N}-PLAN.md`, `{phase}-VALIDATION.md`; `{phase}/SKELETON.md` when Walking Skeleton mode fires
 
 **Research-only mode (`--research-phase <N>`):**
@@ -303,6 +303,17 @@ Judgment-class findings are deliberately exempt from corroboration: reviewers ca
 With a single reviewer configured — the common case — behavior is unchanged. See [reviewer instances](../gsd-core/references/reviewer-instances.md) for how this interacts with `review.reviewer_instances`.
 
 **What this gate does not do.** It weighs *evidence*, not correctness. A reviewer that had repo access, proved it read the plans and cites source evidence anywhere in its review is never discount-marked, so a **judgment-class finding it invents still counts on its own** — the markers catch "cited nothing", "had no repo access" and "could not prove it read the plans", not "drew the wrong conclusion from a real citation". That is the deliberate side of the trade: the alternative is requiring corroboration for design findings, which suppresses the genuine architectural concern only one reviewer noticed, and would make adding reviewers *weaken* the gate. Existence-class claims are the ones tightened here.
+
+**Citations that do not resolve.** A reviewer that receives several plans joined into one prompt can report a line number that only makes sense as an offset into that prompt, such as `02-32-PLAN.md:2489` for a 386-line plan. After each source-grounded lane runs, on both spawned CLIs and OpenAI-compatible HTTP lanes, every cited file is read from the repo. A review that cites a line past the end of its file, or a file the repo does not have, gets a trailing `[unresolved-citations]` note. The note lists each such citation with the file's real line count. It is not a discount marker: the reviewer's verdict keeps full weight, because a wrong line number is a location error, not missing grounding. Re-locate those findings before acting on their line numbers. A review whose citations all resolve is written unchanged. A bare filename is looked up at the repo root, then among the reviewed plans, then among the files git lists for the repo (tracked, and untracked but not ignored): one match is checked, none is noted as "no file of that name in the repo", and several are noted with a request for the repo-relative path. Prose such as `example.com:443` reads as a bare filename and is noted the same way; the verdict keeps full weight.
+
+| What the check cannot see | Why |
+|---|---|
+| A wrong line that is still inside the file | Only lines past the end of the file (and line 0) are provably wrong |
+| A bare filename, when git cannot list the repo's files or the listing is over 64 MiB | Without the listing the name cannot be matched to a file, so it is not checked |
+| A bare filename in a different letter case from the file | The listing match is case-sensitive; only a file at the repo root can match another case, and only on a filesystem that ignores case |
+| A file over 1 MiB, past 8 MiB read in all, or past 100 distinct cited files | Reads stay bounded; those citations are not checked |
+| A path outside the repo | It is listed as not in the repo and is never read |
+| Diff-only lanes (CodeRabbit) | Exempt, as they are from the `[reviewed-without-source-citations]` check |
 
 ```bash
 /gsd-plan-review-convergence 3                    # Default reviewers, 3 cycles
@@ -380,7 +391,7 @@ For browser-backed UAT, use a configured browser MCP server. The current Open GS
 
 #### SUMMARY `coverage:` block
 
-A SUMMARY.md may carry an optional `coverage:` frontmatter block — a list of per-deliverable entries that joins requirements → tests → verification status:
+A phase SUMMARY that lists deliverables carries a `coverage:` frontmatter block (a quick task needs none) — a list of per-deliverable entries that joins requirements → tests → verification status:
 
 | Field | Description |
 |-------|-------------|
@@ -398,6 +409,8 @@ A deliverable is auto-passed **only** when `human_judgment: false`, its `verific
 ```bash
 node gsd-tools.cjs uat classify-coverage --summary .planning/phases/01-foundation/01-01-SUMMARY.md
 ```
+
+The JSON result also carries `missing_block`. It is `true` when the SUMMARY has no `coverage:` block and `## Accomplishments` lists at least one item outside code and comments.
 
 The SUMMARY path is required: `--summary <path>`, or `--file <path>` as an alias. When both are given `--summary` wins. The path must be inside the project root.
 
@@ -536,9 +549,9 @@ Archive milestone, tag release.
 | CONTEXT questions | `*-CONTEXT.md` | questions left open |
 | **Deferred items** | `deferred-items.md` | entry lacks `status: resolved` |
 
-The four phase-scoped categories above (UAT gaps, Verification gaps, CONTEXT questions, Deferred items) read phase directories from **both** the active `.planning/phases/` root and every archived milestone root (#3458): `.planning/milestones/vX.Y-phases/` and `.planning/milestones/ws-*/phases/`, plus the same two shapes under each `.planning/workstreams/<name>/milestones/` — an item still unresolved when its milestone closed and its phase directory archived stays visible in every later audit instead of silently disappearing. In `--json` output, an item sourced from an archived milestone carries an `archived_milestone` field (e.g. `"v1.0"`); active items omit the field entirely. The human-readable report labels an archived item's line with `(archived vX.Y)` so a phase number that repeats across milestones (numbering restarts at `01` after each archive) is not misread as one duplicate line.
+The four phase-scoped categories above (UAT gaps, Verification gaps, CONTEXT questions, Deferred items) read phase directories from **both** the active `.planning/phases/` root and every archived milestone root (#3458): `.planning/milestones/vX.Y-phases/` and `.planning/milestones/ws-*/phases/`, plus the same two shapes under each `.planning/workstreams/<name>/milestones/` — an item still unresolved when its milestone closed and its phase directory archived stays visible in every later audit instead of silently disappearing. The archived items are the same whichever workstream is active (`--ws`, `GSD_WORKSTREAM` or none); only the active `phases/` directory follows the active workstream, and `GSD_PROJECT` keeps the whole audit inside that project's planning folder. An item from a workstream's archive carries `<workstream>/<version>` (e.g. `"api/v1.0"`), and an item from the root archive the bare version. In `--json` output, an item sourced from an archived milestone carries an `archived_milestone` field (e.g. `"v1.0"`); active items omit the field entirely. The human-readable report labels an archived item's line with `(archived vX.Y)` so a phase number that repeats across milestones (numbering restarts at `01` after each archive) is not misread as one duplicate line.
 
-If any category is non-empty you are prompted with `[R] Resolve` / `[A] Acknowledge all` / `[C] Cancel`. `[A]` calls `gsd-tools audit-open acknowledge` once per open item — the CLI writer that actually suppresses each item starting at the next `audit-open` scan — then records the same items to `STATE.md` under its own `## Deferred Items` heading (a disclosure record, not the suppression mechanism) and closes as `override_closeout`; an all-clear closes as `verified_closeout`.
+If any category is non-empty you are prompted with `[R] Resolve` / `[A] Acknowledge all` / `[C] Cancel`. `[A]` calls `audit-open acknowledge` once per open item — the CLI writer that actually suppresses each item starting at the next `audit-open` scan — then records the same items to `STATE.md` under its own `## Deferred Items` heading (a disclosure record, not the suppression mechanism) and closes as `override_closeout`; an all-clear closes as `verified_closeout`, or as `override_closeout` when this close already wrote a row before a halt. A `|` or `\` in a value is escaped in the table and a control character other than TAB becomes a space; every accepted call gets its own row, also when another call is refused.
 
 **`audit-open acknowledge` (#3458 follow-up).** Suppresses one open item by writing (or refreshing) a verdict-preserving `audit_acknowledged` marker in the artifact's own frontmatter:
 
@@ -555,8 +568,12 @@ gsd-tools audit-open acknowledge --category <category> --milestone <version> [--
 | `seeds` | `--seed-id <id>` |
 | `todos` | `--filename <file>` |
 | `quick_tasks` | `--dir <dir>` (the `.planning/quick/<dir>/` directory name — note this is the ORIGINAL directory name, not the date-stripped `slug` the audit JSON displays) |
-| `uat_gaps`, `verification_gaps`, `context_questions` | `--phase <phase> --file <file>` [`--archived-milestone <version>`] |
-| `deferred_items` | `--phase <phase> --file <file> --text <exact bullet text>` [`--archived-milestone <version>`] |
+| `uat_gaps`, `verification_gaps`, `context_questions` | `--phase <phase> --file <file>` [`--archived-milestone <label>`] |
+| `deferred_items` | `--phase <phase> --file <file> --text <exact bullet text>` [`--archived-milestone <label>`] |
+
+For the four phase-scoped categories, pass `--phase`, `--file` and `--archived-milestone` exactly as `audit-open --json` printed them: `--file` is a file name the audit reads for that category in that phase folder (a path, or any other file, is refused), and `<label>` is the item's `archived_milestone` value, such as `v1.0` or `api/v1.0`. The label is the same with and without `--ws`; omit the flag for an item in the active `phases/` directory.
+
+`phase` is the phase number. When two folders of one milestone (or of the active `phases/` directory) share a number, it is the folder name, such as `01-api`, and `acknowledge` refuses the bare number. A `--seed-id` that several open seeds carry is refused, unless it is also the file name of one of them. Links are not followed out of the folder they must stay in, and what is left out because of a link is named in a warning. A link decides what is written, not what is read: a report that is a link is read, and its open items are listed, when it resolves inside the folder it must stay in, and a quick task whose summary is a link is listed as `[missing]`. A thread, debug session, todo or seed that is a link is left out. `acknowledge` never writes through a link: it refuses and says to replace the link by the file, or, for a phase report, to resolve the item in the file itself. An active scope or `phases/` folder that links outside `.planning` is refused. A category that cannot be read is listed under `Not checked:` in the report.
 
 The marker never overwrites the artifact's own `status:` field for the eight frontmatter-marker categories — only `deferred_items` is the deliberate exception, where the marker IS the entry's `status:` field (there is no other meaning for that field on a `deferred-items.md` bullet). The marker also self-invalidates: it snapshots the artifact's current observed state at acknowledgment time — its `status:` for most categories, a composite of `status:` plus its open-scenario count for `uat_gaps` (a status can stay the same while more scenarios go pending), and a content digest of the full question set (not just a count) for `context_questions` (so replacing every question's text while holding the count steady still invalidates the snapshot) — and the item resurfaces on its own the moment that snapshot no longer matches — an edited, reopened, or otherwise-changed artifact is never silently suppressed forever. `--json` output on `audit-open` (the `run` subcommand, default) now reports an `acknowledged` count per category alongside `counts`, plus an `acknowledged.total`, so a clean audit (`counts.total === 0`) can be told apart from one that is clean only because earlier items are still being suppressed (`acknowledged.total > 0`).
 
@@ -568,7 +585,7 @@ The marker never overwrites the artifact's own `status:` field for the eight fro
 
 > **Sentinel directories stay put.** Moving phase directories into the archive (the default, unless `--no-archive-phases` is passed) now excludes `999.*` (backlog) and `0-*` (pre-milestone) directories via the same sentinel predicate the unstarted-phase guard already uses. Previously the archive move was scoped only by the milestone window, so a sentinel directory sitting inside that window could be archived along with the milestone's own phases.
 
-> **Quick-task archival (opt-in, default OFF, #2142).** Unlike phase archival above, quick-task archival does not run unless you say yes — doing nothing leaves `.planning/quick/` untouched. If `.planning/quick/` contains at least one directory, the workflow asks: `Archive completed quick tasks into this milestone too?` with options `Yes — archive quick tasks into v[X.Y]` / `Skip`. Choosing "Yes" passes `--archive-quick` to the underlying `gsd-tools milestone complete` call, which moves every directory under `.planning/quick/` into `.planning/milestones/v[X.Y]-quick/`, (re)writes that directory's `README.md` index (built by scanning the archive directory, not STATE.md), and clears the data rows of STATE.md's `### Quick Tasks Completed` table while preserving its header and column variant. **Known limit:** there is no on-disk record of which milestone a quick task belongs to, so archival buckets **all** remaining `.planning/quick/*` into the one milestone being completed — a task predating an earlier, unarchived milestone lands in the current bucket regardless. See [Archiving quick tasks](how-to/handle-quick-and-fast-tasks.md#archiving-quick-tasks) for the full walkthrough, including the retroactive path.
+> **Quick-task archival (opt-in, default OFF, #2142).** Unlike phase archival above, quick-task archival does not run unless you say yes — doing nothing leaves the `quick/` folder of the active scope (`.planning/quick/`, or `.planning/workstreams/<name>/quick/` under a workstream) untouched. If that folder contains at least one directory, the workflow asks: `Archive completed quick tasks into this milestone too?` with options `Yes — archive quick tasks into v[X.Y]` / `Skip`. Choosing "Yes" passes `--archive-quick` to the underlying `gsd-tools milestone complete` call, which moves every directory in that folder into the same scope's `milestones/v[X.Y]-quick/`, (re)writes that directory's `README.md` index (built by scanning the archive directory, not STATE.md), and clears the data rows of STATE.md's `### Quick Tasks Completed` table while preserving its header and column variant. **Known limit:** there is no on-disk record of which milestone a quick task belongs to, so archival buckets **all** remaining directories in that folder into the one milestone being completed — a task predating an earlier, unarchived milestone lands in the current bucket regardless. See [Archiving quick tasks](how-to/handle-quick-and-fast-tasks.md#archiving-quick-tasks) for the full walkthrough, including the retroactive path.
 
 ---
 
@@ -663,7 +680,7 @@ Guided MVP planning for a phase — prompts for a user story, runs SPIDR splitti
 
 **Prerequisites:** Phase must already exist in ROADMAP.md (created via `/gsd-new-project`, `/gsd-phase`, or `/gsd-phase --insert`). The command does not create new phases — it converts an existing phase.
 
-**Behaviour:** Collects a structured user story, validates format, runs a SPIDR splitting check, writes `**Goal:**` and `**Mode:** mvp` to the phase's ROADMAP.md section, then delegates to `/gsd-plan-phase <N>`. See [How to plan an MVP phase](USER-GUIDE.md#mvp-phase-planning) for a walkthrough.
+**Behaviour:** Collects a structured user story, validates format, runs a SPIDR splitting check, writes `**Goal:**` and `**Mode:** mvp` to the phase's ROADMAP.md section, then delegates to `/gsd-plan-phase <N>`. See [How to plan a phase](how-to/plan-a-phase.md#tracer-first-slices-the-default-and-opting-out) for how MVP mode shapes the plan.
 
 **Walking Skeleton:** Auto-triggered when `--mvp` (or `mode: mvp`) is used on Phase 1 of a new project with no prior phase summaries. The planner produces `SKELETON.md` alongside `PLAN.md`.
 
@@ -909,7 +926,7 @@ Interactive command center for managing multiple phases from one terminal.
 /gsd-manager --analyze-deps         # Scan ROADMAP phases for dependency relationships before parallel execution
 ```
 
-**Phase completion is disk-strict (ADR-3180 §7.4, issue #3186).** A phase's status here — and in `roadmap analyze`, `roadmap update-plan-progress`, and `phase complete` — is decided by one rule: a passing `*-VERIFICATION.md` on disk, checked unconditionally (plan count is never a precondition, so a zero-plan phase with a passing verification reports complete). A ticked `- [x]` checkbox in `ROADMAP.md` is a human annotation only; it carries no machine authority and is never consulted for these commands' completion verdicts. `roadmap update-plan-progress` additionally withholds writing the checkbox/completion date while any plan in the phase has no matching `*-SUMMARY.md`, mirroring `phase complete`'s own coverage gate. One reader of the checkbox is not a completion verdict: `/gsd-ship`'s preflight (#5221) first requires the disk verdict (`verification.status` = `passed`), then refuses a phase whose ROADMAP record — checklist checkbox and progress-table Status — does not read complete, or that has no such record, to catch a completion that was never written back. That check grants nothing the disk verdict withheld; the ADR-3180 §7.4 rule above is unchanged.
+**Phase completion is disk-strict (ADR-3180 §7.4, issue #3186).** A phase's status here — and in `roadmap analyze`, `roadmap update-plan-progress`, and `phase complete` — is decided by one rule: a passing `*-VERIFICATION.md` on disk, checked unconditionally (plan count is never a precondition, so a zero-plan phase with a passing verification reports complete). A ticked `- [x]` checkbox in `ROADMAP.md` is a human annotation only; it carries no machine authority and is never consulted for these commands' completion verdicts. `roadmap update-plan-progress` additionally withholds writing the checkbox/completion date while any plan in the phase has no completion record (no `*-SUMMARY.md`, or one with `status: blocked`), mirroring `phase complete`'s own coverage gate. One reader of the checkbox is not a completion verdict: `/gsd-ship`'s preflight (#5221) first requires the disk verdict (`verification.status` = `passed`), then refuses a phase whose ROADMAP record — checklist checkbox and progress-table Status — does not read complete, or that has no such record, to catch a completion that was never written back. That check grants nothing the disk verdict withheld; the ADR-3180 §7.4 rule above is unchanged.
 
 **Which phase comes *next* is a different question, and the roadmap answers it.** Disk-strictness
 governs whether a phase is *complete*; it does not decide the successor. `phase complete` resolves
@@ -1070,7 +1087,7 @@ Granular flags are composable: `--discuss --research --validate` is equivalent t
 |------------|-------------|
 | `list` | List all quick tasks with status |
 | `status <slug>` | Show status of a specific quick task |
-| `resume <slug>` | Resume a specific quick task by slug |
+| `resume <slug>` | Resume a specific quick task by slug, keeping its quick id, directory and branch; a slug that names more than one task directory stops with the list |
 
 ```bash
 /gsd-quick                          # Basic quick task
@@ -1277,8 +1294,13 @@ Archive accumulated phase directories from completed milestones, prune local bra
 
 **Retroactive quick-task archival (opt-in, #2142).** When `.planning/quick/` contains at least one directory, `/gsd-cleanup` additionally offers to sweep it: `Archive ALL {N} quick-task directories into v{X.Y} — {Milestone Name}? This buckets every remaining quick task into this ONE milestone; there is no way to split them per-milestone.` with options `Yes — archive quick tasks into v{X.Y}` / `Skip`. The target is the single most recent completed milestone (from `MILESTONES.md`) that does not yet have a `v{X.Y}-quick` archive directory. If `.planning/quick/` is empty, this step is not offered at all. Confirming calls the narrower `gsd-tools milestone archive-quick <version>` command — the same move/README-index/table-reset logic `/gsd-complete-milestone`'s `--archive-quick` uses, but without touching `ROADMAP.md`, `REQUIREMENTS.md`, `MILESTONES.md`, or milestone-completion guards, since `/gsd-cleanup` typically targets a milestone that is already closed. See [Archiving quick tasks](how-to/handle-quick-and-fast-tasks.md#archiving-quick-tasks) for the full walkthrough and the silent/failure cases.
 
+| Flag | Required | Description |
+|------|----------|-------------|
+| `--ws <name>` | No | Scope the run to a workstream; without it, the active one |
+
 ```bash
 /gsd-cleanup
+/gsd-cleanup --ws search                    # Scope to a workstream
 ```
 
 ---
@@ -1433,7 +1455,7 @@ pass and handed to `gsd-plan-checker`; runnable by hand to see what the checker 
 
 | Flag | Description |
 |------|-------------|
-| `--dir <path>` | Probe the `-PLAN.md` files in this directory instead of a phase (quick mode's `.planning/quick/<id>/`); resolved against the project root (#4767) |
+| `--dir <path>` | Probe the `-PLAN.md` files in this directory instead of a phase (quick mode's `.planning/quick/<id>/`); resolved against the project root (#4767). Superseded plans in it are probed too, because quick mode runs its plan by name (#7291) |
 | `--raw` | Emit the JSON payload with no surrounding prose |
 
 **Prerequisites:** none — an unresolvable phase degrades to a JSON payload with `readError` set
@@ -1474,7 +1496,10 @@ the replacement to the planner.
 | `manifest_unreadable` | `warning` | `package.json` is oversized, unparseable, or not a JSON object |
 | `null` | `none` | Nothing to report |
 
-A non-empty `readError` means the probe **could not look** — distinct from finding nothing.
+A non-empty `readError` means the probe **could not look** — distinct from finding nothing. The
+probe reads the plans `phase-plan-index` schedules (superseded plans are checked only with `--dir`) and, for a
+`tracker-id` task, the `verify` its tracker returns; anything it could not read is named in
+`readError`, and the top-level `status` is then `unresolvable` unless a command is `broken` (#7291).
 
 ```bash
 gsd-tools check verify-command-paths 3 --raw    # probe phase 3's verify commands
@@ -1506,6 +1531,8 @@ rather than failing.
 **Exit status:** `0` whenever the probe could look — a blocker finding is still exit `0` (the
 payload's `counts.blocker` carries the verdict). A probe that **could not look** (`status:
 "unresolvable"`, `readError` set) exits `69` (`UNAVAILABLE`) with the same JSON on stdout (#5170).
+
+It reads the same plans and `tracker-id` tasks as `check verify-command-paths` (#7291).
 
 **It never executes command text**, and it never authors a statement for the planner — a
 prescribed failure signal would be copied verbatim and carry no information.
@@ -1583,7 +1610,7 @@ Interactive configuration of workflow toggles and model profile. Questions are g
 - **Model & Pipeline** — Model Profile, Auto-Advance, Branching
 - **Misc** — Context Warnings, Research Qs
 
-All answers are merged via `gsd-tools query config-set` into the resolved project config path (`.planning/config.json` for a standard install, or `.planning/workstreams/<active>/config.json` when a workstream is active), preserving unrelated keys. After confirmation, the user may save the full settings object to `~/.gsd/defaults.json` so future `/gsd-new-project` runs start from the same baseline.
+All answers are merged via `gsd-tools query config-set` into the resolved project config path (`.planning/config.json` for a standard install, or `.planning/workstreams/<active>/config.json` when a workstream is active), preserving unrelated keys. After confirmation, the user may save the settings to `~/.gsd/defaults.json` (`$GSD_HOME/.gsd/defaults.json` when `GSD_HOME` is set and not empty) so future `/gsd-new-project` runs start from the same baseline. The save merges into that file and keeps the keys the settings flow does not manage (`model_overrides`, `effort`, `runtime`, …).
 
 ```bash
 /gsd-settings                       # Interactive config
@@ -1692,6 +1719,8 @@ Analyze existing codebase with parallel mapper agents. Use `--fast` for a quick 
 | `--focus tech\|arch\|quality\|concerns\|tech+arch` | Focus area for `--fast` mode (default: `tech+arch`) |
 
 **Produces:** `.planning/codebase/` analysis documents (full mode); targeted document(s) in `.planning/codebase/` (`--fast`); intel query results (`--query`)
+
+**Instruction file (full mode):** after the map is committed, if the Stack, Conventions or Architecture section of the project instruction file holds nothing but its placeholder text and the matching map document has content, the command asks whether to fill it. On yes it runs `generate-claude-md --auto`, which also refreshes the other sections you have not edited and keeps sections you edited by hand, and commits the file together with any uncommitted edits already in it. If nothing is committed (`commit_docs` off, ignored file, nothing to commit), it tells you the result. It does not create a file or touch one without those sections.
 
 ```bash
 /gsd-map-codebase                   # Full codebase analysis (4 parallel agents)
@@ -2026,6 +2055,9 @@ Reviewers are prompted to verify the plan's claims against the actual repository
 | `--llama-cpp` | Include llama.cpp server review |
 | `--all` | Include all available reviewers (CLI + local model servers) |
 | `--cycle-summary` | Not a reviewer: end the run with the machine-readable `CYCLE_SUMMARY: current_high=<N> current_actionable=<M>` line and both concern sections. Never changes which lanes run; a lone `--cycle-summary` counts as no reviewer flags. Emits nothing when no review ran |
+| `--plans <id,...>` | Not a reviewer: review only the named plans. Name a plan by its full id (`12-03`, `plans/PLAN-03.md`) or by the part after the last `-` (`03`). Cannot be combined with `--gaps` or `--unexecuted` |
+| `--gaps` | Not a reviewer: review only the gap-closure plans (`gap_closure: true`) |
+| `--unexecuted` | Not a reviewer: review only the plans with no summary yet. With `--gaps`, only plans that are both |
 
 **No `jq`, `curl`, or `timeout` prerequisite.** Reviewer lanes used to shell out to these for JSON parsing, HTTP calls, and wall-clock bounding, which made five lanes unavailable on a stock Windows/Git-Bash host (no `jq`) and left one lane unbounded on stock macOS (no `timeout` or `gtimeout`). GSD now does all three itself, so every lane runs with nothing on your `PATH` but the reviewer's own CLI. A lane that declares an external tool it genuinely needs still reports itself unavailable with an install hint rather than running into an empty review.
 
@@ -2044,6 +2076,10 @@ Reviewers reached through `--all` or `review.default_reviewers` behave different
 - `--all` always overrides config and runs the full detected set.
 - Explicit flags (for example `--cursor`) override both `--all` and config defaults for that run.
 
+**Reviewing a subset of plans (#4863):** without a scope flag, `/gsd-review` reviews every live plan of the phase: the root `*-PLAN.md` files and nested `plans/PLAN-NN.md` files, minus plans marked superseded (the same set `phase-plan-index` schedules). With `--plans`, `--gaps` or `--unexecuted` only the selected plans are read into the prompt and listed in the coverage manifest, so the prompt every reviewer receives grows with the selection, not with the phase. A gap-closure cycle on a phase whose first plans already ran is `/gsd-review --phase N --gaps` (or `--gaps --unexecuted`): the executed plans are not sent again. The selection is an assertion, like a named reviewer: an id no plan has, a short id that matches two plans, a list written with spaces instead of commas, or with a plan id later in the arguments (`--plans 02 03`, `--plans 02 --codex 03`; the error suggests `--plans 02,03`), or a filter that matches no plan stops the run before any reviewer is dispatched, and the error lists the phase's plan ids. A near miss of a scope flag (`--gap`, `--plan 01`, `--unexecute`, `--Gaps`) and an argument holding a control character (a stray carriage return, a NUL) are refused the same way instead of reviewing every plan. An unknown phase (init returns no phase directory) stops the run with its own message before the selection. Two plan files whose names are the same after Unicode normalization stop every review, scoped or not, until one is renamed. Scope flags never change which reviewers run.
+
+A scoped run keeps the earlier findings. It writes this cycle's reviews with `scope:` and `plans_reviewed:` in the frontmatter, then appends the previous `REVIEWS.md` under `## Prior Review Cycles`: the cycle it replaced first, followed by the older cycles that file already carried, each verbatim. The section keeps the newest earlier cycles, whole, while their text totals at most 1 MiB (the newest is always kept); older cycles are replaced by one line that counts them, names the plan ids only they reviewed (at most 20, then a count) and says git history of the file holds them (`git log -p -- <REVIEWS.md>`). The section states that the carried text is earlier review text quoted as data, and cycle labels drop control, invisible and bidirectional characters and are capped in length. The plan headers in the prompt use repo-relative paths, never an absolute path. `/gsd-plan-phase --reviews` treats a prior-cycle finding as superseded for every plan in `plans_reviewed`, and as still current for the others. A full run (no scope flag) reviews every plan and writes no prior cycles.
+
 **Produces:** `{phase}-REVIEWS.md` — consumable by `/gsd-plan-phase --reviews`
 
 Its frontmatter records the model each reviewer resolved to, as `models:` (the model id, or `unknown`, with a `(reasoning=<level>)` suffix when GSD applied a reasoning effort to that lane) and `model_sources:` (how each value was determined — `pinned`, `served`, `requested`, `banner`, `transcript`, or `unknown`). See [Resolved model recording](CONFIGURATION.md#resolved-model-recording-2295).
@@ -2058,6 +2094,8 @@ gsd config-set review.default_reviewers '["codex","claude"]'
 
 /gsd-review --phase 2             # runs codex+claude from config
 /gsd-review --phase 3 --all
+/gsd-review --phase 3 --gaps      # only the gap-closure plans
+/gsd-review --phase 3 --plans 04,05 --codex
 /gsd-review --phase 2 --codex
 /gsd-review --phase 2 --cursor    # one-off override
 ```
@@ -2304,6 +2342,7 @@ and is not itself part of the same migration.
 An apply refuses a dirty tracked working tree. If a later migration operation
 fails, it reverses completed renames and restores the exact files it changed;
 this rollback also works when `.planning/` is ignored by Git.
+A `.planning/config.json` that cannot be read (a folder, pipe or file over 1 MiB included), is not valid UTF-8, does not parse or does not hold a JSON object stops both the dry run and `--apply` before anything changes; a missing one is created by `--apply`. `--apply` reads and writes it under the file lock `config-set` takes, and rolls back if the lock cannot be taken.
 
 ```bash
 node gsd-tools.cjs roadmap upgrade --convention milestone-prefixed         # dry-run
@@ -2391,7 +2430,7 @@ A custom or non-roster agent (no matching file under the bundled `agents/*.md` s
 Update a single STATE.md field.
 
 **Prerequisites:** `.planning/STATE.md` exists
-**Produces:** `{updated: true, preserved: [...]}`, or `{updated: false, reason, preserved: [...]}`
+**Produces:** `{updated: true, preserved: [...]}`, or `{updated: false, reason, preserved: [...]}`. `preserved` names the fields that kept their earlier value although the write derived another one; `also_updated`, present only when not empty, names the other fields it changed.
 
 ```bash
 node gsd-tools.cjs state update "Stopped at" "finished the migration"
@@ -2493,10 +2532,11 @@ Each `warnings` entry is a coded diagnostic object (`{code, severity, message, r
 | `S003` | warning | STATE.md's phase sources (frontmatter vs. body) disagree on the current phase |
 | `S004` | warning | The phases directory, or a directory matching the current phase, is missing or unreadable |
 | `S005` | warning | STATE.md's plan count disagrees with the plan count on disk |
-| `S006` | warning | STATE.md still says "executing" but a `*-VERIFICATION.md` in the phase shows verification passed |
-| `S007` | warning | Every plan in the phase has a summary, but STATE.md still says "executing" |
+| `S006` | warning | STATE.md still says "executing" or "planned" but a `*-VERIFICATION.md` in the phase shows verification passed |
+| `S007` | warning | Every plan in the phase has a summary, but STATE.md still says "executing" or "planned" |
 | `S008` | warning | STATE.md's `Last activity` value does not begin with a real calendar date, so no reader can date the project's activity |
 | `S009` | warning | The `Last activity` description wrapped onto a second line, and every reader silently drops the remainder |
+| `S010` | warning | A decisions or blockers section has content that no reader can use, and no entry of that kind was read (see [`state-snapshot`](CLI-TOOLS.md#state-snapshot) for the accepted forms) |
 
 ---
 
@@ -2547,7 +2587,7 @@ Record state transition after plan-phase completes (Planned/Ready to execute).
 | Flag | Description |
 |------|-------------|
 | `--phase N` | Phase number that was planned |
-| `--plans N` | Number of plans generated |
+| `--plans N` | Number of plans generated: one whole number, 0 or more, given once. Any other value, a missing value or a repeated flag is a usage error and nothing is written |
 
 **Prerequisites:** Phase has been planned
 **Produces:** Updated `STATE.md` with post-planning state. When a different phase is executing (its `Phase:` line ends `— EXECUTING`), the executing phase's current phase, name, Phase/Plan/Status lines and Total Plans in Phase stay as they are (#6509): the planned phase is recorded on an `Also planned: Phase 3 (Name) — 2 plans` line in `## Current Position`, and the response carries `current_phase_kept` with the executing phase.
@@ -2570,6 +2610,35 @@ Mark the current phase as COMPLETE in STATE.md — updates the body `Status`, `L
 ```bash
 node gsd-tools.cjs state complete-phase --phase 3
 ```
+
+---
+
+### `lane-evidence-persist`, `lane-evidence-read`, `lane-evidence-clear`
+
+Persist, re-read and remove the external-reviewer lane evidence that `/gsd-code-review` carries into
+`code-review-fix --auto` re-reviews (#5019). The state is a file under `$TMPDIR` (`/tmp` when unset, `os.tmpdir()` on Windows) keyed to the
+review file, `<suffix>\n<auto|once>\n<block>`; nothing is written into the project or its git metadata.
+A `--fix --auto` `code-review` run persists at dispatch (an empty block persists nothing and removes the lane directory), and clears at
+`check_empty_scope` (any `--fix` run), in `commit_review` (`--keep-auto` keeps an `--auto` state for the fixer loop only when REVIEW.md is valid; otherwise `commit_review` clears it) and when the
+reviewer agent fails. The first two clears run only when their shell holds `FIX_FLAG=true` or `FIX_AUTO=true` respectively. A run without `--fix --auto` persists nothing and keeps the single lane-directory removal in `commit_review` it had before; `code-review-fix` reads before each re-review and clears at every exit after `REVIEW_PATH`
+is computed (its phase-validation exits precede that, and a nonexistent phase has no evidence to remove).
+
+The key is `sha256(path.resolve(reviewPath))`, resolved against the verb's working directory. A failed state write keeps the lane directory, because the initial reviewer still cites it. `commit_review` and a `--fix --auto` reviewer failure remove it only while their shell still holds `LANE_RUN_DIR`; otherwise it stays in `$TMPDIR`. The same holds when a `--fix --auto` run with a valid REVIEW.md finds no readable state. The reviewer-failure clear is skipped only when its shell holds `FIX_AUTO=false`.
+`lane-evidence-clear` removes a malformed state. It leaves the lane directory that state may name, because the suffix of a malformed state cannot be trusted.
+The state is bound to the review path, not to one REVIEW.md; the stored block carries its own UNVERIFIED framing, written at dispatch.
+
+**Prerequisites:** none — they read no project state and need no resolvable project root
+**Produces:** `lane-evidence-read` prints the block exactly as stored, or nothing; the others print nothing. All exit 0 whether or not there was anything to do; non-zero only for a usage error (an empty `<review-path>`, an invalid `<suffix>` or mode, an unknown flag or an extra argument) and, for `lane-evidence-persist`, an unreadable stdin block (the lane directory is kept under a `once` state that `commit_review` then clears)
+
+```bash
+printf '%s' "$EXTERNAL_EVIDENCE_BLOCK" | gsd_run lane-evidence-persist "$REVIEW_PATH" "$SUFFIX" auto
+gsd_run lane-evidence-read "$REVIEW_PATH"
+gsd_run lane-evidence-clear "$REVIEW_PATH" --keep-auto
+```
+
+The suffix is data, not a path: only a 6-character alphanumeric value names a `$TMPDIR/gsd-review-lanes-<suffix>`
+directory. A symlinked or foreign-owned state or lane directory is never followed. A malformed state, a state that is not
+`auto`, a state whose lane directory is missing, or one idle for 6 hours is not read (read prints a warning); only a usable read refreshes the state's mtime.
 
 ---
 

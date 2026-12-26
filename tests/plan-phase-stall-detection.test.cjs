@@ -44,7 +44,7 @@ const { assertNoLeftoverStall } = require('./helpers/stall-leftovers.cjs');
 const { runNode, OUTCOME } = processSeam;
 const { toLegacyResult } = require('./helpers/git-fixture.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
-const { PROBE_TIMEOUT_MS, HOOK_FANOUT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { HOOK_FANOUT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -194,6 +194,12 @@ function extractStallHelpersBash() {
   return body;
 }
 
+// MSYS bash can print this at startup when /tmp is not mapped.
+// It is not output of the script under test.
+function stripBashStartupWarning(stderr) {
+  return stderr.replace(/(?<![^\n])(?:(?:[A-Za-z]:)?[\\/](?:[^:\r\n]*[\\/])?)?bash(?:\.exe)?: warning: could not find \/tmp, please create!\r?\n/g, '');
+}
+
 /**
  * Write `script` to a fresh temp file and run it as `bash <file> <args...>`
  * rather than `bash -c <script> <args...>` (#2650 Windows CI — see
@@ -254,11 +260,58 @@ function runBashScript(script, args = [], opts = {}) {
     // `status` is aliased from `exitCode` by toLegacyResult so the existing assertions in
     // this file keep reading the shape they were written against; `outcome`/`timedOut`
     // are additive, and are what make a bound failure self-describing.
-    return { ...toLegacyResult(result), outcome: result.outcome, timedOut: result.timedOut };
+    const legacy = toLegacyResult(result);
+    return { ...legacy, stderr: stripBashStartupWarning(legacy.stderr), outcome: result.outcome, timedOut: result.timedOut };
   } finally {
     cleanup(scriptDir);
   }
 }
+
+describe('stripBashStartupWarning', () => {
+  const warning = 'bash.exe: warning: could not find /tmp, please create!';
+  const refusal = 'gsd_receipt_path: refusing an unsafe phase directory';
+
+  test('the warning alone is removed, with or without a path or .exe', () => {
+    for (const prefix of ['bash', 'bash.exe', '/usr/bin/bash', 'C:\\Program Files\\Git\\usr\\bin\\bash.exe']) {
+      assert.equal(stripBashStartupWarning(`${prefix}: warning: could not find /tmp, please create!\n`), '', prefix);
+    }
+  });
+
+  test('the warning before a refusal line leaves only the refusal', () => {
+    assert.equal(stripBashStartupWarning(`${warning}\n${refusal}\n`), `${refusal}\n`);
+  });
+
+  test('a refusal line alone is unchanged', () => {
+    assert.equal(stripBashStartupWarning(`${refusal}\n`), `${refusal}\n`);
+  });
+
+  test('a similar line from another program is kept', () => {
+    for (const line of [
+      'sh.exe: warning: could not find /tmp, please create!',
+      'rbash: warning: could not find /tmp, please create!',
+      `tool: /usr/bin/${warning}`,
+      `${warning} (again)`,
+    ]) {
+      assert.equal(stripBashStartupWarning(`${line}\n`), `${line}\n`, line);
+    }
+  });
+
+  test('two real lines stay two', () => {
+    assert.equal(stripBashStartupWarning(`${refusal}\n${warning}\nsecond line\n`), `${refusal}\nsecond line\n`);
+  });
+
+  test('CRLF: the warning is removed and the other bytes are kept', () => {
+    assert.equal(stripBashStartupWarning(`${warning}\r\n${refusal}\r\n`), `${refusal}\r\n`);
+  });
+
+  test('runBashScript applies the filter to the stderr it returns', (t) => {
+    t.after(() => mock.restoreAll());
+    mock.method(processSeam, 'runHook', () => (
+      { outcome: OUTCOME.EXITED, exitCode: 1, stdout: '', stderr: `${warning}\n${refusal}\n`, timedOut: false, signal: null, killed: false, code: null }
+    ));
+    assert.equal(runBashScript('exit 1\n').stderr, `${refusal}\n`);
+  });
+});
 
 /**
  * Run gsd_stall_should_recover with the given args inside the extracted
@@ -508,8 +561,8 @@ describe('bug #2650 config schema — planner.stall_* keys mirror executor.stall
     fs.writeFileSync(path.join(tmp, '.planning/config.json'), '{}\n');
 
     const toolsPath = path.join(REPO_ROOT, 'gsd-core', 'bin', 'gsd-tools.cjs');
-    const interval = toLegacyResult(runNode([toolsPath, 'config-get', 'planner.stall_detect_interval_minutes', '--raw'], { cwd: tmp, timeoutMs: PROBE_TIMEOUT_MS }));
-    const threshold = toLegacyResult(runNode([toolsPath, 'config-get', 'planner.stall_threshold_minutes', '--raw'], { cwd: tmp, timeoutMs: PROBE_TIMEOUT_MS }));
+    const interval = toLegacyResult(runNode([toolsPath, 'config-get', 'planner.stall_detect_interval_minutes', '--raw'], { cwd: tmp }));
+    const threshold = toLegacyResult(runNode([toolsPath, 'config-get', 'planner.stall_threshold_minutes', '--raw'], { cwd: tmp }));
 
     assert.equal(interval.status, 0, interval.stderr);
     assert.equal(interval.stdout.trim(), '5');
@@ -1414,10 +1467,10 @@ describe('bug #5182 — the stall watch observes a GSD-owned return receipt, nev
     const sites = [
       ['planner', sectionOf(plan, PLANNER_SECTION), PLAN_GLOB, ['## PLANNING COMPLETE', '## PHASE SPLIT RECOMMENDED', '## ⚠ Source Audit', '## CHECKPOINT REACHED', '## PLANNING INCONCLUSIVE'], ['`marker_received` -> step 9', '`stalled` -> 9a']],
       ['checker', sectionOf(plan, CHECKER_SECTION), PLAN_GLOB, ['## VERIFICATION PASSED', '## ISSUES FOUND'], []],
-      ['revision', sectionOf(plan, REVISION_SECTION), PLAN_GLOB, ['## REVISION COMPLETE', '## REVISION_CONFLICT'], []],
+      ['revision', sectionOf(plan, REVISION_SECTION), PLAN_GLOB, ['## REVISION COMPLETE', '## REVISION_CONFLICT', '## PLANNING INCONCLUSIVE'], []],
       // The chunked binds sit before each Agent() call (row "each chunked site binds ...").
-      ['chunked outline', sectionOf(chunked, ['### 8.5.1 Outline Phase', '### 8.5.2 Per-Plan Tasks']), '"$OUTLINE_FILE"', ['## OUTLINE COMPLETE'], []],
-      ['chunked per-plan', sectionOf(chunked, ['### 8.5.2 Per-Plan Tasks', '\u0000']), '"$PLAN_FILE"', ['## PLAN COMPLETE'], ['for THAT entry']],
+      ['chunked outline', sectionOf(chunked, ['### 8.5.1 Outline Phase', '### 8.5.2 Per-Plan Tasks']), '"$OUTLINE_FILE"', ['## OUTLINE COMPLETE', '## PLANNING INCONCLUSIVE'], []],
+      ['chunked per-plan', sectionOf(chunked, ['### 8.5.2 Per-Plan Tasks', '\u0000']), '"$PLAN_FILE"', ['## PLAN COMPLETE', '## PLANNING INCONCLUSIVE'], ['for THAT entry']],
     ];
     let ran = 0;
     for (const [label, section, artifact, markers, tokens] of sites) {
@@ -1564,6 +1617,21 @@ describe('bug #5182 — the stall watch observes a GSD-owned return receipt, nev
     fs.writeFileSync(f.receipt, '## REVISION_CONFLICT\n');
     assert.equal(watch(NOW - 5 * 60, f.receipt, `${f.fwd}/*-PLAN.md`, revision.markers, { interval: 5 }), 'marker_received');
   });
+
+  for (const [label, loadSection] of [
+    ['revision', () => sectionOf(readPlanPhase(), REVISION_SECTION)],
+    ['chunked outline', () => sectionOf(readChunkedPlanningMode(), ['### 8.5.1 Outline Phase', '### 8.5.2 Per-Plan Tasks'])],
+    ['chunked per-plan', () => sectionOf(readChunkedPlanningMode(), ['### 8.5.2 Per-Plan Tasks', '\u0000'])],
+  ]) {
+    test(`an inconclusive ${label} receipt ends the wait`, (t) => {
+      const f = fixture(t);
+      const marker = '## PLANNING INCONCLUSIVE';
+      const { markers } = watchCallOf(loadSection());
+      fs.writeFileSync(f.receipt, `${marker}\n`);
+      assert.equal(watch(NOW - 60, f.receipt, f.noPlans, markers), 'marker_received');
+      assert.equal(watch(NOW - 60, f.receipt, f.noPlans, markers.filter((entry) => entry !== marker)), 'waiting');
+    });
+  }
 
   // Preservation row (green on next too): the receipt must not weaken the stall exit.
   // Boundary triple on the 10-minute threshold (600 s), against the injected clock.
@@ -2861,54 +2929,26 @@ describe('bug #5182 — the stall watch observes a GSD-owned return receipt, nev
   });
 
   // -- Review 5477738387 Minor 5 / 5563209291 Minor 5: the *-PLAN.md freshness window
-  // (find -mmin -INTERVAL) at its edge, with no wall clock. A `find` shim (a shell
-  // function shadows the binary for this script) logs its argv and reports a controlled
-  // age, AGE seconds, for every path it is handed: a path is printed iff AGE is under
-  // the -mmin window. The rows pin what gsd_stall_watch hands find and how it reads the
-  // answer; real find's -mmin parsing is covered by the #2650 row above.
-  test('*-PLAN.md freshness boundary: a plan just inside the interval is active, just outside is waiting', (t) => {
+  // at its edge. A file's age is read from the file system's clock, so each file is
+  // dated against it: 30 seconds inside the window stays inside for the run, and a
+  // file dated at the window's end is past it by the time the watch looks.
+  test('*-PLAN.md freshness boundary: a plan just inside the interval is active, at or past it is waiting', (t) => {
     const f = fixture(t);
     const markers = watchCallOf(sectionOf(readPlanPhase(), PLANNER_SECTION)).markers;
     const plan = path.join(f.dir, '01-PLAN.md');
     fs.writeFileSync(plan, '# plan\n');
-    const argvLog = path.join(f.dir, 'find-argv.txt');
-    const shim = [
-      'find() {',
-      `  printf '%s\\n' "$@" > ${q(fwd(argvLog))}`,
-      // The shim models the two argv shapes the watch hands find: a literal file
-      // (`find FILE -maxdepth 0 -type f -mmin -N`), or a directory with a basename pattern
-      // (`find DIR -maxdepth 1 -type f -name PATTERN -mmin -N`). It prints each listed
-      // file, or each regular file in DIR whose name matches PATTERN, when AGE is
-      // inside the window.
-      '  local mins="" name="" a e; local -a paths=()',
-      '  while [ $# -gt 0 ]; do case "$1" in -mmin) mins="${2#-}"; shift 2 ;; -name) name="$2"; shift 2 ;; -maxdepth|-type) shift 2 ;; -H) shift ;; *) paths+=("$1"); shift ;; esac; done',
-      '  [ "$AGE" -lt $(( mins * 60 )) ] || return 0',
-      '  for a in "${paths[@]}"; do',
-      '    if [ -n "$name" ]; then for e in "$a"/*; do [ -f "$e" ] || continue; case "${e##*/}" in $name) printf \'%s\\n\' "$e" ;; esac; done',
-      '    else printf \'%s\\n\' "$a"; fi',
-      '  done',
-      '  return 0',
-      '}',
-    ].join('\n');
     const aged = (age, interval, glob = `${f.fwd}/*-PLAN.md`) => {
-      cleanup(argvLog);
-      const call = `gsd_stall_watch ${q(NOW)} ${q(f.receipt)} ${q(glob)}${markers.map((x) => ` ${q(x)}`).join('')}`;
-      return runHelpers(`${shim}\nAGE=${age}\n${call}`, { interval, threshold: 99999 });
+      const when = new Date(Date.now() - age * 1000);
+      fs.utimesSync(plan, when, when);
+      return watch(NOW, f.receipt, glob, markers, { interval, threshold: 99999, prelude: 'find() { return 126; }' });
     };
-    assert.equal(aged(299, 5), 'active', '4m59s old: inside a 5-minute interval');
-    assert.deepEqual(splitLines(fs.readFileSync(argvLog, 'utf8')).filter(Boolean),
-      ['-H', f.fwd, '-maxdepth', '1', '-type', 'f', '-name', '*-PLAN.md', '-mmin', '-5'],
-      'find is handed -H, the quoted phase dir, the basename pattern and the interval as -mmin -N');
+    assert.equal(aged(270, 5), 'active', '4m30s old: inside a 5-minute interval');
     assert.equal(aged(300, 5), 'waiting', '5m00s old: outside a 5-minute interval');
     assert.equal(aged(301, 5), 'waiting', '5m01s old: outside a 5-minute interval');
     assert.equal(aged(300, 7), 'active', 'the window follows the interval: 5m00s is inside 7 minutes');
-    assert.equal(splitLines(fs.readFileSync(argvLog, 'utf8')).filter(Boolean).pop(), '-7');
+    assert.equal(aged(270, 5, fwd(plan)), 'active', 'the literal path has the same window');
+    assert.equal(aged(300, 5, fwd(plan)), 'waiting', 'the literal path has the same window');
     assert.equal(aged(0, 5, `${f.fwd}/none-*-PLAN.md`), 'waiting', 'a pattern no file matches gives no activity');
-    assert.deepEqual(splitLines(fs.readFileSync(argvLog, 'utf8')).filter(Boolean).slice(0, 7),
-      ['-H', f.fwd, '-maxdepth', '1', '-type', 'f', '-name'], 'the pattern goes to find unexpanded, beside 01-PLAN.md');
-    assert.equal(splitLines(fs.readFileSync(argvLog, 'utf8')).filter(Boolean)[7], 'none-*-PLAN.md');
-    aged(0, 5, '/none-*-PLAN.md');
-    assert.equal(splitLines(fs.readFileSync(argvLog, 'utf8')).filter(Boolean)[1], '/', 'a root-level pattern searches /, not an empty dir');
   });
 
   // Review 5904580537 Major 1: the review traced the orchestrator's Bash calls on macOS Claude

@@ -11,11 +11,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const fc = require('./helpers/fast-check-setup.cjs');
 const { cleanup } = require('./helpers.cjs');
-const { PROBE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
+const { runHook, assertSeamExit } = require('./helpers/process-seam.cjs');
 
 const HOOK = path.join(__dirname, '..', 'hooks', 'gsd-pause-hook.js');
 const cli = require('../hooks/lib/autopause-cli.js');
@@ -132,14 +131,14 @@ describe('arm', () => {
     assert.equal(out.armed, true);
     assert.equal(out.mode, 'request-now');
     const body = JSON.parse(fs.readFileSync(path.join(w.stateDir, 'request.4242.json'), 'utf8'));
-    assert.deepEqual(body, { mode: 'request-now', at: new Date(NOW).toISOString() });
+    assert.deepEqual(body, { mode: 'request-now', at: new Date(NOW).toISOString(), host_started_at: HOST.startedAt });
   });
 
   test('the record is the shape readRequest accepts', () => {
     const shared = require('../hooks/lib/autopause-shared.js');
     const w = world();
     w.go('arm', 'keep-session');
-    assert.deepEqual(shared.readRequest(w.stateDir, 4242), { mode: 'keep-session', at: new Date(NOW).toISOString() });
+    assert.deepEqual(shared.readRequest(w.stateDir, 4242), { mode: 'keep-session', at: new Date(NOW).toISOString(), host_started_at: HOST.startedAt });
   });
 
   test('C5 a second arm replaces the first and leaves no temp file', () => {
@@ -292,11 +291,9 @@ describe('logs', () => {
 });
 
 describe('the real script', () => {
-  const spawnHook = (cwd, home, args, input) => spawnSync(process.execPath, [HOOK, ...args], {
+  const spawnHook = (cwd, home, args, input) => runHook(HOOK, args, {
     cwd,
     input,
-    encoding: 'utf8',
-    timeout: PROBE_TIMEOUT_MS,
     env: isolatedEnv({ home, override: { GSD_HOME: home } }),
   });
 
@@ -304,7 +301,7 @@ describe('the real script', () => {
     const cwd = tmp();
     const home = tmp();
     const r = spawnHook(cwd, home, ['arm', 'request-now'], '');
-    assert.equal(r.status, 0, r.stderr);
+    assertSeamExit(assert, r, 0);
     assert.equal(JSON.parse(r.stdout).autopause, 'off');
     assert.equal(fs.existsSync(path.join(cwd, '.planning', 'autopause')), false);
   });
@@ -313,7 +310,7 @@ describe('the real script', () => {
     const cwd = tmp();
     const home = tmp();
     const r = spawnHook(cwd, home, [], JSON.stringify({ session_id: 's1', cwd, hook_event_name: 'Stop' }));
-    assert.equal(r.status, 0, r.stderr);
+    assertSeamExit(assert, r, 0);
     assert.equal(r.stdout, '');
   });
 });

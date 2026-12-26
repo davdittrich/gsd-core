@@ -413,6 +413,17 @@ const ERROR_REASON = Object.freeze({
   CONFIG_NO_FILE: 'config_no_file',
   CONFIG_PARSE_FAILED: 'config_parse_failed',
   CONFIG_INVALID_KEY: 'config_invalid_key',
+  // config-save-defaults (#5681): $GSD_HOME/.gsd/defaults.json exists but is not
+  // a readable JSON object (refused, left as it was); the write failed; the
+  // installer lock on .gsd/ could not be taken; or it could not be released
+  // after a save that landed (the error carries saved/created/path).
+  CONFIG_DEFAULTS_INVALID: 'config_defaults_invalid',
+  CONFIG_DEFAULTS_WRITE_FAILED: 'config_defaults_write_failed',
+  CONFIG_DEFAULTS_LOCK_UNAVAILABLE: 'config_defaults_lock_unavailable',
+  CONFIG_DEFAULTS_LOCK_RELEASE_FAILED: 'config_defaults_lock_release_failed',
+  // #7517: the lock that guards a .planning file could not be taken: a running process holds it, it cannot be
+  // read, or it cannot be created. Nothing is written.
+  LOCK_UNAVAILABLE: 'lock_unavailable',
   // SDK / gsd-tools dispatch
   SDK_FAIL_FAST: EXIT_ENVELOPE_REASON,
   SDK_UNKNOWN_COMMAND: 'sdk_unknown_command',
@@ -468,6 +479,20 @@ const ERROR_REASON = Object.freeze({
   // state begin-phase --plans (#6399): STATE.md carries no `Total Plans in Phase` field and no `Plan:` line to hold the
   // count, so the command refuses before any write instead of exiting 0 without recording it.
   STATE_PLANS_NO_LINE: 'plans_no_line',
+  // init.quick --resume (#6530): no quick task directory is named `<quick_id>-<slug>` (or legacy
+  // `YYYYMMDD-<slug>` / `NNN-<slug>`), or more than one is; the ambiguity carries the candidates in `matches`.
+  QUICK_RESUME_NOT_FOUND: 'quick_resume_not_found',
+  QUICK_RESUME_AMBIGUOUS: 'quick_resume_ambiguous',
+  // review-scope select|carry (#4863): a named plan id no plan has, a short id two plans share, an empty derived selection, a phase dir or REVIEWS.md that cannot be read, two plan files whose ids are the same after Unicode normalization.
+  REVIEW_SCOPE_PLAN_NOT_FOUND: 'review_scope_plan_not_found',
+  REVIEW_SCOPE_PLAN_AMBIGUOUS: 'review_scope_plan_ambiguous',
+  REVIEW_SCOPE_PLAN_NAME_CLASH: 'review_scope_plan_name_clash',
+  REVIEW_SCOPE_EMPTY: 'review_scope_empty',
+  REVIEW_SCOPE_UNREADABLE: 'review_scope_unreadable',
+  // review-scope append (#4863): the REVIEWS.md or block it is given cannot take the carried block (a marker outside a code block, an unclosed code block, a missing file, a result that would not read back).
+  REVIEW_SCOPE_APPEND_REFUSED: 'review_scope_append_refused',
+  // review-scope append (#4863): the checks passed but REVIEWS.md could not be written back.
+  REVIEW_SCOPE_WRITE_FAILED: 'review_scope_write_failed',
   // generic
   USAGE: 'usage',
   UNKNOWN: 'unknown',
@@ -522,16 +547,38 @@ type ErrorReasonValue = typeof ERROR_REASON[keyof typeof ERROR_REASON];
  * controls (U+007F–U+009F), the line/paragraph separators (U+2028–U+2029),
  * zero-width and directional marks (U+200B–U+200F), the bidi embeddings and
  * overrides (U+202A–U+202E), the bidi isolates (U+2066–U+2069) and the BOM
- * (U+FEFF). Each is escaped as `\uXXXX` so the token reads exactly as its
- * code points are, whoever renders it.
+ * (U+FEFF); (#7392) the soft hyphen (U+00AD), the Arabic letter mark (U+061C),
+ * the Mongolian vowel separator (U+180E), the invisible operators and deprecated
+ * format characters (U+2060–U+2064, U+206B–U+206F), the interlinear annotation
+ * marks (U+FFF9–U+FFFB) and the tag characters (U+E0000–U+E007F); the combining
+ * grapheme joiner (U+034F), the Hangul fillers (U+115F–U+1160, U+3164, U+FFA0),
+ * the Mongolian variation selectors (U+180B–U+180D, U+180F), the musical
+ * format controls (U+1D173–U+1D17A) and the variation selector supplement
+ * (U+E0100–U+E01EF). Each is escaped as `\uXXXX` (a pair of them outside the
+ * BMP) so the token reads exactly as its code points are, whoever renders it.
+ * U+FE00–U+FE0F stay raw because emoji use them, and so does the blank Braille
+ * pattern (U+2800), U+2065 and U+206A, which the #5118 boundary test pins as raw.
  */
 const INVISIBLE_OR_BIDI_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0x7f, 0x9f],
+  [0xad, 0xad],
+  [0x34f, 0x34f],
+  [0x61c, 0x61c],
+  [0x115f, 0x1160],
+  [0x180b, 0x180f],
   [0x2028, 0x2029],
   [0x200b, 0x200f],
   [0x202a, 0x202e],
+  [0x2060, 0x2064],
   [0x2066, 0x2069],
+  [0x206b, 0x206f],
+  [0x3164, 0x3164],
   [0xfeff, 0xfeff],
+  [0xffa0, 0xffa0],
+  [0xfff9, 0xfffb],
+  [0x1d173, 0x1d17a],
+  [0xe0000, 0xe007f],
+  [0xe0100, 0xe01ef],
 ];
 
 /** Code points as `\uXXXX` escape text (source stays ASCII; no literal invisible characters). */
@@ -540,15 +587,27 @@ function toUnicodeEscape(codePoint: number): string {
 }
 
 const INVISIBLE_OR_BIDI_RE = new RegExp(
-  `[${INVISIBLE_OR_BIDI_RANGES.map(([lo, hi]) => `${toUnicodeEscape(lo)}-${toUnicodeEscape(hi)}`).join('')}]`,
-  'g',
+  `[${INVISIBLE_OR_BIDI_RANGES.map(([lo, hi]) => `\\u{${lo.toString(16)}}-\\u{${hi.toString(16)}}`).join('')}]`,
+  'gu',
 );
 
+/** One `INVISIBLE_OR_BIDI_RE` match as escape text, one `\uXXXX` per UTF-16 code unit. */
+function escapeInvisible(match: string): string {
+  return Array.from({ length: match.length }, (_, i) => toUnicodeEscape(match.charCodeAt(i))).join('');
+}
+
 function formatDiagnosticToken(value: string): string {
-  return JSON.stringify(value).replace(
-    INVISIBLE_OR_BIDI_RE,
-    (ch) => toUnicodeEscape(ch.charCodeAt(0)),
-  );
+  return JSON.stringify(value).replace(INVISIBLE_OR_BIDI_RE, escapeInvisible);
+}
+
+/**
+ * A value from argv for a message that prints it bare or inside quotes of its own: unchanged, unless it
+ * holds a control or invisible character, which is then shown escaped. A quote or a backslash (a
+ * Windows path) does not change it.
+ */
+function printableArg(value: string): string {
+  const escaped = formatDiagnosticToken(value).slice(1, -1);
+  return escaped.replace(/\\(["\\])/g, '$1') === value ? value : escaped;
 }
 
 /**
@@ -578,10 +637,19 @@ const REASON_TO_OUTCOME: Readonly<Record<string, string>> = Object.freeze({
   [ERROR_REASON.PHASE_ID_COLLISION]: 'USAGE',
   [ERROR_REASON.AMBIGUOUS_PHASE_OWNER]: 'USAGE',
   [ERROR_REASON.PHASE_NAMING_NOT_CUSTOM]: 'USAGE',
+  // #6530: the slug names two task directories; the caller must disambiguate, like AMBIGUOUS_PHASE_OWNER.
+  [ERROR_REASON.QUICK_RESUME_AMBIGUOUS]: 'USAGE',
+  // #4863: a short plan id (the text after a plan id's last `-`) that two plans share; the caller must name the full id.
+  [ERROR_REASON.REVIEW_SCOPE_PLAN_AMBIGUOUS]: 'USAGE',
 
   // A specific, named thing does not exist / nothing was there to find —
   // genuine, known emptiness rather than a broken prerequisite.
   [ERROR_REASON.CONFIG_KEY_NOT_FOUND]: 'NO_INPUT',
+  // #6530: no quick task has that slug — a named thing that does not exist.
+  [ERROR_REASON.QUICK_RESUME_NOT_FOUND]: 'NO_INPUT',
+  // #4863: a named plan id no plan has, or a scope filter that selects no plan.
+  [ERROR_REASON.REVIEW_SCOPE_PLAN_NOT_FOUND]: 'NO_INPUT',
+  [ERROR_REASON.REVIEW_SCOPE_EMPTY]: 'NO_INPUT',
   [ERROR_REASON.SUMMARY_NO_PLANNING]: 'NO_INPUT',
   [ERROR_REASON.WORKSTREAM_MODE_NONE_ACTIVE]: 'NO_INPUT',
 
@@ -589,6 +657,11 @@ const REASON_TO_OUTCOME: Readonly<Record<string, string>> = Object.freeze({
   // run could proceed from — distinct from NO_INPUT's genuine emptiness.
   [ERROR_REASON.CONFIG_NO_FILE]: 'UNAVAILABLE',
   [ERROR_REASON.CONFIG_PARSE_FAILED]: 'UNAVAILABLE',
+  [ERROR_REASON.CONFIG_DEFAULTS_INVALID]: 'UNAVAILABLE',
+  [ERROR_REASON.CONFIG_DEFAULTS_WRITE_FAILED]: 'UNAVAILABLE',
+  [ERROR_REASON.CONFIG_DEFAULTS_LOCK_UNAVAILABLE]: 'UNAVAILABLE',
+  [ERROR_REASON.CONFIG_DEFAULTS_LOCK_RELEASE_FAILED]: 'UNAVAILABLE',
+  [ERROR_REASON.LOCK_UNAVAILABLE]: 'UNAVAILABLE',
   [ERROR_REASON.PHASE_NOT_FOUND]: 'UNAVAILABLE',
   [ERROR_REASON.PHASE_VERIFICATION_INCOMPLETE]: 'UNAVAILABLE',
   [ERROR_REASON.PHASE_PLAN_COVERAGE_INCOMPLETE]: 'UNAVAILABLE',
@@ -617,6 +690,14 @@ const REASON_TO_OUTCOME: Readonly<Record<string, string>> = Object.freeze({
   // the reader accepts — a broken prerequisite of the query, the same shape
   // as SUMMARY_EXTRACT_UNPARSEABLE just above.
   [ERROR_REASON.VERIFICATION_STATUS_INVALID]: 'UNAVAILABLE',
+  // #4863: the phase directory or REVIEWS.md could not be read — a broken prerequisite.
+  [ERROR_REASON.REVIEW_SCOPE_UNREADABLE]: 'UNAVAILABLE',
+  // #4863: two plan files whose ids are the same after Unicode normalization. It involves no argv, so it is not USAGE: the phase directory is the broken prerequisite, as for REVIEW_SCOPE_UNREADABLE.
+  [ERROR_REASON.REVIEW_SCOPE_PLAN_NAME_CLASH]: 'UNAVAILABLE',
+  // #4863: an input document the command cannot accept, the same shape as VERIFICATION_STATUS_INVALID above.
+  [ERROR_REASON.REVIEW_SCOPE_APPEND_REFUSED]: 'UNAVAILABLE',
+  // #4863: the write itself failed; no other write failure here has a closer fit than the honest FAIL default.
+  [ERROR_REASON.REVIEW_SCOPE_WRITE_FAILED]: 'FAIL',
 
   // Self-failure: the run itself broke, not its inputs.
   [ERROR_REASON.SDK_FAIL_FAST]: 'INTERNAL',
@@ -631,6 +712,23 @@ const REASON_TO_OUTCOME: Readonly<Record<string, string>> = Object.freeze({
 
 function outcomeForReason(reason: ErrorReasonValue): string {
   return REASON_TO_OUTCOME[reason] ?? 'FAIL';
+}
+
+/**
+ * #5178: the `--json-errors` envelope line (`{ ok, reason, message }` + newline) in the
+ * same shape `error()` writes, for a verb that keeps its own exit code. One trailing
+ * newline on `message` is dropped so the line stays a single JSON object.
+ */
+function formatJsonErrorEnvelope(reason: ErrorReasonValue, message: string): string {
+  return JSON.stringify({ ok: false, reason, message: message.replace(/\n$/, '') }) + '\n';
+}
+
+/**
+ * #5178: a verb's usage refusal. Under `--json-errors` it is one typed envelope line
+ * (reason `usage`); otherwise `text` is written unchanged. The verb keeps its own exit code.
+ */
+function writeUsageRefusal(write: (s: string) => void, text: string): void {
+  write(getJsonErrorMode() ? formatJsonErrorEnvelope(ERROR_REASON.USAGE, text) : text);
 }
 
 function error(message: string, reason: ErrorReasonValue = ERROR_REASON.UNKNOWN, extra?: Record<string, unknown>): never {
@@ -668,7 +766,11 @@ export = {
   setJsonErrorMode,
   getJsonErrorMode,
   error,
+  writeUsageRefusal,
   formatDiagnosticToken,
+  printableArg,
+  INVISIBLE_OR_BIDI_RE,
+  escapeInvisible,
   captureStdoutSyncWrites,
   captureStdoutMaybeSync,
   resolveAtFileOutput,

@@ -32,6 +32,7 @@ const {
 const {
   resolveAntigravityGlobalDir,
   getGlobalConfigDir,
+  getDefaultGlobalConfigDir,
   getGlobalSkillsBase,
   resolveKimiHooksTomlDir,
   isRegisteredRuntimeId,
@@ -274,33 +275,36 @@ const GSD_CLAUDE_LEGACY_ALLOW_PERMISSIONS = Object.freeze([
  * `deny: []` is untouched.
  *
  * Defensive: if settings is not a plain object, returns immediately without
- * throwing. If permissions.allow / permissions.deny exist but are not arrays
- * (malformed settings), they are replaced with valid arrays.
+ * throwing. A permissions section or allow list of the wrong kind is left as it
+ * is (#7517); a deny that is not a list becomes an empty list (#4221).
  *
  * @param {object} settings - The parsed settings.json object to mutate in-place.
  */
 function mergeClaudePermissions(settings) {
   if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) return;
 
-  if (!settings.permissions || typeof settings.permissions !== 'object' || Array.isArray(settings.permissions)) {
-    settings.permissions = {};
-  }
+  // #7517: a permissions section or allow list of another kind is the user's, so it is left.
+  if (!canTakeEntries(settings, 'permissions', 'settings.json')) return;
+  settings.permissions = settings.permissions || {};
 
-  if (!Array.isArray(settings.permissions.allow)) {
-    settings.permissions.allow = [];
-  }
-  if (settings.permissions.deny !== undefined && !Array.isArray(settings.permissions.deny)) {
-    settings.permissions.deny = [];
-  }
+  if (canTakeEntries(settings.permissions, 'allow', 'settings.json', { list: true })) {
+    settings.permissions.allow = (settings.permissions.allow || []).filter(
+      (e) => !GSD_CLAUDE_LEGACY_ALLOW_PERMISSIONS.includes(e)
+    );
 
-  settings.permissions.allow = settings.permissions.allow.filter(
-    (e) => !GSD_CLAUDE_LEGACY_ALLOW_PERMISSIONS.includes(e)
-  );
-
-  for (const entry of GSD_CLAUDE_ALLOW_PERMISSIONS) {
-    if (!settings.permissions.allow.includes(entry)) {
-      settings.permissions.allow.push(entry);
+    for (const entry of GSD_CLAUDE_ALLOW_PERMISSIONS) {
+      if (!settings.permissions.allow.includes(entry)) {
+        settings.permissions.allow.push(entry);
+      }
     }
+  }
+  // #4221: a deny that is no list is repaired, as recorded; #7517: a value that goes is named by its key and kind.
+  const { deny } = settings.permissions;
+  if (deny !== undefined && !Array.isArray(deny)) {
+    if (deny !== null) {
+      console.log(`  ${yellow}⚠${reset} "permissions.deny" in settings.json was ${valueKind(deny)}, not a list, so it is replaced with an empty list`);
+    }
+    settings.permissions.deny = [];
   }
   if (Array.isArray(settings.permissions.deny)) {
     const before = settings.permissions.deny.length;
@@ -422,7 +426,35 @@ const GSD_WINDSURF_HOOK_SCRIPTS = hooksSurface.GSD_WINDSURF_HOOK_SCRIPTS;
 // injection-patterns.js (#3504) is required by gsd-prompt-guard.js and
 // gsd-read-injection-scanner.js — the shared prompt-injection pattern list the
 // two guards require so their copies cannot drift.
-const GSD_HOOK_LIB_FILES = ['git-cmd.js', 'gsd-graphify-rebuild.sh', 'cursor-workspace.js', 'injection-patterns.js'];
+// invisible-chars.js (#6724) is required by the same two guards — the shared
+// invisible-character definition tests/invisible-char-parity.test.cjs holds to src/security.cts.
+// #7472 (ADR-4909 D3): the install plan lists every written file and the copy steps consume it.
+// The hooks/lib allow-list above and the shared-hooks directory name are declared there.
+const {
+  SHARED_PAYLOAD_FILES,
+  GSD_HOOK_LIB_FILES,
+  SHARED_HOOKS_DIR_DEFAULT,
+  resolveSharedHooksDirName,
+  planSpecTree,
+  planHooksBundle,
+  planHooksLib,
+  planCommonJsMarker,
+  planFlatCommands,
+  planHermesDescription,
+  isSkillsRuntimeInstall,
+  planScripts,
+  planSection,
+  applyPlannedFiles,
+  // #4544: the Codex hook payload; the rollback's incomplete-capture path names the same list.
+  CODEX_HOOKS_TO_COPY,
+  codexAgentSourceFiles,
+  codexAgentTomlName,
+  planCodexHooks,
+  planInstallManifest,
+  planProfileMarker,
+  planDefaults,
+  copilotEntries,
+} = require(require('path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'install-file-plan.cjs'));
 
 /**
  * Every file GSD stages under `hooks/lib/` (#5335). The install copies `hooks/dist/lib/` wholesale (and the
@@ -444,21 +476,6 @@ function gsdHookLibFiles() {
   return [...names];
 }
 
-/**
- * Directory name GSD stages its shared hook bundle under, inside a runtime's
- * install root. Defaults to 'hooks' — the name every runtime used before #3023.
- *
- * pi (pi.dev) reserves `hooks/` as its own now-deprecated extension location and
- * prints a migration warning on every startup when one exists, so pi overrides
- * this via hostBehaviors.sharedHooksDirName. Following pi's advised remediation
- * (move it into extensions/) would break the adapter's path resolution AND expose
- * GSD's .js helpers to pi's extension auto-discovery, so the bundle is renamed in
- * place instead — same depth, so every `__dirname/..`-relative resolution inside
- * the bundle (e.g. hooks/gsd-context-monitor.js reaching ../gsd-core/bin/) keeps
- * working.
- */
-const SHARED_HOOKS_DIR_DEFAULT = 'hooks';
-
 // #3184 — GSD-managed file enumerations for scripts/changeset/ and scripts/lib/
 // uninstall. The install-side copy of both directories is wholesale ("copy every
 // file present"), so these enumerations MUST be kept in parity with the real
@@ -472,65 +489,7 @@ const GSD_CHANGESET_FILES = [
   'github-release-notes.cjs', 'lint.cjs', 'new.cjs',
   'README.md', // documentation only — not user-authored
 ];
-const GSD_SCRIPTS_LIB_FILES = ['cli-exit.cjs', 'allowlist-ratchet.cjs', 'drift-scan.cjs', 'alias-drift-families.cjs', 'exit-code-registry.cjs', 'ndjson-reporter.cjs', 'ci-job-timing.cjs', 'shellcheck-fetch.cjs', 'npm-version-check-diagnosis.cjs', 'platform-conformance-tier.generated.cjs', 'suite-detection.cjs', 'macos-conformance-tier.generated.cjs', 'vendor-bundle.cjs', 'registration-ledger-preload.cjs'];
-
-// #4544 — the Codex hook payload the install stages into <targetDir>/hooks/.
-// Hoisted to module scope (the #3184 precedent above) so the rollback's
-// incomplete-capture path can name exactly the files GSD owns without a
-// second copy of the list drifting away from the staging site, which lives
-// inside the Codex config block where the constant used to be declared.
-const CODEX_HOOKS_TO_COPY = [
-  'gsd-check-update.js',
-  'gsd-check-update-worker.js',
-  'managed-hooks-registry.cjs',
-];
-
-/**
- * Resolve a runtime's shared-hooks directory name from its descriptor.
- *
- * The value is a single path SEGMENT. This string is joined onto a user's config
- * root and then written to and recursively read, so anything that is not a plain,
- * non-empty, separator-free, non-dot segment is rejected back to the default —
- * a descriptor typo must never let the installer write outside the install root.
- *
- * The "non-dot" part of that contract is enforced beyond the literal '.' / '..'
- * segments: an all-dot (or dot-and-whitespace-only) segment is rejected as a
- * meaningless name, a segment with a trailing dot or space is rejected because
- * Windows silently strips it at directory-creation time (which would split the
- * name the installer creates from the name callers probe for), and a Windows
- * reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without an
- * extension) is rejected because it cannot exist as a directory on Windows at
- * all. These checks are unconditional on every platform: the descriptor is
- * authored once and shipped everywhere, so a value invalid on Windows must be
- * rejected identically on Linux/macOS, or the install and its fixtures disagree
- * cross-platform.
- *
- * @param {string} runtime
- * @returns {string}
- */
-function resolveSharedHooksDirName(runtime) {
-  const raw = hostBehaviorsFor(runtime).sharedHooksDirName;
-  if (typeof raw !== 'string') return SHARED_HOOKS_DIR_DEFAULT;
-  const name = raw.trim();
-  if (name === '') return SHARED_HOOKS_DIR_DEFAULT;
-  if (name === '.' || name === '..') return SHARED_HOOKS_DIR_DEFAULT;
-  // All-dot or dot+whitespace segments ('...', '. .') are not meaningful
-  // directory names and are almost certainly a descriptor typo.
-  if (name.replace(/[.\s]/g, '') === '') return SHARED_HOOKS_DIR_DEFAULT;
-  // Windows silently strips a trailing dot or space at creation time, so the
-  // directory the installer creates would not match the name the adapter
-  // probes for — a split-brain that only reproduces off-Linux.
-  if (/[. ]$/.test(name)) return SHARED_HOOKS_DIR_DEFAULT;
-  // Windows reserved device names cannot exist as directories.
-  if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i.test(name)) return SHARED_HOOKS_DIR_DEFAULT;
-  if (name.includes('/') || name.includes('\\')) return SHARED_HOOKS_DIR_DEFAULT;
-  // Belt-and-braces: reject anything path.basename() would reduce, and any
-  // Windows drive/UNC-flavoured value.
-  if (path.basename(name) !== name) return SHARED_HOOKS_DIR_DEFAULT;
-  if (path.isAbsolute(name)) return SHARED_HOOKS_DIR_DEFAULT;
-  if (name.includes('\0')) return SHARED_HOOKS_DIR_DEFAULT;
-  return name;
-}
+const GSD_SCRIPTS_LIB_FILES = ['cli-exit.cjs', 'allowlist-ratchet.cjs', 'drift-scan.cjs', 'alias-drift-families.cjs', 'exit-code-registry.cjs', 'ndjson-reporter.cjs', 'ci-job-timing.cjs', 'shellcheck-fetch.cjs', 'npm-version-check-diagnosis.cjs', 'platform-conformance-tier.generated.cjs', 'suite-detection.cjs', 'macos-conformance-tier.generated.cjs', 'vendor-bundle.cjs', 'registration-ledger-preload.cjs', 'shipped-command-scan.cjs', 'shipped-markdown.cjs', 'shipped-shell-table.cjs'];
 
 // #3897 rung 3 — sandbox_mode derivation, the hold list, and the hold-roster
 // validator now live in `src/codex-agent-toml.cts` (compiled to
@@ -624,7 +583,7 @@ const {
   writeActiveProfile,
   resolveEffectiveProfile,
   mostRestrictiveProfile,
-  resolveProfile,
+  resolveInstallProfile,
   loadSkillsManifest,
   stageSkillsForProfile,
   stageAgentsForProfile,
@@ -632,7 +591,9 @@ const {
 } = require(path.join(_gsdLibDir, 'install-profiles.cjs'));
 // ADR-857 phase 4c: load capability registry (optional; missing → falls back to undefined)
 // #5759: bounded config.json reader shared with the runtime (non-blocking open, regular file, 1 MiB cap).
-const { readConfigFileBounded } = require(path.join(_gsdLibDir, 'config-file-read.cjs'));
+const { readConfigFileBounded, CONFIG_MAX_BYTES } = require(path.join(_gsdLibDir, 'config-file-read.cjs'));
+// #7312: the same bounded read without the decode, for a copy that is byte for byte.
+const { readSmallRegularFileBuffer } = require(path.join(_gsdLibDir, 'capability-ledger.cjs'));
 // #6032: the owner names the project config path; the installer's walk-up probe takes it from there.
 const { rootConfigPathFrom: gsdRootConfigPath } = require(path.join(_gsdLibDir, 'planning-workspace.cjs'));
 let _capabilityRegistry;
@@ -883,6 +844,7 @@ const {
   createSkillDirOwnership,
   _warnPreservedSkillDirs,
   USER_OWNED_SKILL_DIRS,
+  isUserOwnedSkillDir,
 } = installEngine;
 
 // #2875 (epic #2866 Phase 6): durable on-disk staging for USER_OWNED_ARTIFACTS
@@ -911,28 +873,6 @@ function _resolveUserArtifactStagingRoot(configDir) {
     );
   }
   return stagingRoot;
-}
-
-function isSkillsRuntimeInstall(runtime, scope) {
-  const isGlobal = scope === 'global';
-  const behaviors = hostBehaviorsFor(runtime);
-  if (isLegacyFlatLocalInstall(behaviors, scope) && !isGlobal) return false; // legacy flat local path (descriptor-driven; #2086)
-  // #2875 Part 2 defect fix: a runtime whose LOCAL commands are embedded in a
-  // rules file rather than materialized as files (hostBehaviors.localCommandsViaRules
-  // — cline is the only declarant, capabilities/cline/capability.json) must not
-  // flip into this skills/commands-reporting branch merely because its local
-  // artifactLayout now also declares an `agents` kind (#2875 Part 2 cline-local
-  // agents regression fix). That branch's own verification reporting expects a
-  // skills/ or commands/ directory this runtime never writes locally and would
-  // spuriously fail; the `localCommandsViaRules` branch below (unchanged
-  // messaging) and the unconditional agents-materialization block further down
-  // (installAgentsKindStandalone) already cover this runtime/scope correctly.
-  if (!isGlobal && behaviors.localCommandsViaRules) return false;
-  const cap = _capabilityRegistry && _capabilityRegistry.runtimes && _capabilityRegistry.runtimes[runtime];
-  const layout = cap && cap.runtime && cap.runtime.artifactLayout;
-  if (!layout) return false;
-  const scopeLayout = isGlobal ? layout.global : layout.local;
-  return Array.isArray(scopeLayout) && scopeLayout.length > 0;
 }
 
 function preflightInstallSymlinkDestinations(runtime, configDir, scope, installMode, agentProfile, installerMigrations) {
@@ -978,6 +918,30 @@ function preflightInstallSymlinkDestinations(runtime, configDir, scope, installM
     // The layout agents pass prunes gsd-* entries (including TOML symlinks)
     // before installCodexConfig. Its leaf guard sees the replacement state,
     // so front-running that guard here would introduce a new refusal.
+  } else if (behaviors.tomlConfigInstall) {
+    // #5716: with no agent roles this install strips GSD content from config.toml and the
+    // validated rewrite after it always writes the file, so without GSD_ALLOW_SYMLINKED_DEST a
+    // symlinked config.toml is refused even when the strip has nothing to change. Refuse here,
+    // before the install's first write, so a refused run changes nothing instead of depending on
+    // the best-effort pre-config rollback.
+    // #5951: a link that does not resolve (dangling, a loop) is also refused, in both opt-in states, with the refusal
+    // installCodexConfig gives it when roles are registered: the strip skips it (existsSync
+    // follows it) but the rewrite would replace it with a regular file.
+    const configPath = assertDestWithinConfigHome(configDir, 'config.toml');
+    let isLink = false;
+    try {
+      isLink = fs.lstatSync(configPath).isSymbolicLink();
+    } catch (err) {
+      // No config.toml at all: the rewrite creates it fresh.
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
+    }
+    if (isLink) {
+      if (!fs.existsSync(configPath)) {
+        check(configDir, configPath, installCodexConfigSymlinkRefusalMessage(configDir));
+      } else {
+        assertCodexConfigLinkAllowed(configPath);
+      }
+    }
   }
 
   if (resolveInstallPlan(runtime).installSurface === 'codex-toml') {
@@ -1024,27 +988,6 @@ function prepareCodexAgentConfigContent(source, sourcePath, targetDir) {
   // CLAUDE.md neutralization via neutralizeAgentReferences(..., 'AGENTS.md').
   // #5715: the converter runs after the path above was emitted; shield it from the converter.
   return runtimeArtifactConversion._shieldEmittedPrefix(content, codexGsdPath, convertClaudeToCodexMarkdown);
-}
-
-/**
- * #6158 — the Codex role sources in `agentsSrc`: every `gsd-*.md` EXCEPT the
- * `*.compact.md` alternate renderings, sorted so the emit order never depends on
- * the filesystem's directory order. A compact file is not a role: it shares its
- * canonical sibling's frontmatter `name:`, so emitting it writes the same `.toml`
- * twice. A compact file with no canonical sibling is therefore not emitted either
- * (the same rule as tests/helpers/agent-roster.cjs).
- */
-function codexAgentSourceFiles(agentsSrc) {
-  return fs.readdirSync(agentsSrc)
-    .filter(f => f.startsWith('gsd-') && f.endsWith('.md') && !f.endsWith('.compact.md'))
-    .sort();
-}
-
-function codexAgentTomlName(file, source) {
-  const { frontmatter } = extractFrontmatterAndBody(source);
-  // Resolve identity from converted frontmatter, matching the header
-  // conversion in prepareCodexAgentConfigContent.
-  return extractFrontmatterField(convertClaudeToCodexMarkdown(frontmatter), 'name') || file.replace(/\.md$/, '');
 }
 
 /**
@@ -1326,14 +1269,18 @@ function getConfigDirFromHome(runtime, isGlobal) {
   // would wrongly route windsurf's global dir through
   // resolveAntigravityGlobalDir), `globalDirResolver` is only set by antigravity.
   if (hostBehaviorsFor(runtime).globalDirResolver === 'antigravity') {
-    const antigravityDir = resolveAntigravityGlobalDir();
+    // #6906: the dir the install writes to, so `--config-dir` reaches the hooks too.
+    const antigravityDir = getGlobalConfigDir(runtime, explicitConfigDir);
     const rel = path.relative(os.homedir(), antigravityDir);
     const segments = rel.split(path.sep).filter(Boolean);
-    if (segments.length > 0 && !rel.startsWith('..') && !path.isAbsolute(rel)) {
-      return segments.map((seg) => `'${seg}'`).join(', ');
+    // A dir outside HOME gives leading `..` segments, which path.join(homeDir, ...) resolves.
+    if (segments.length > 0 && !path.isAbsolute(rel)) {
+      // #6906: the segments are user-chosen path text spliced into hook source. Only a segment
+      // that would break a single-quoted literal takes the escaped form.
+      return segments.map((seg) => (/['\\\x00-\x1f]/.test(seg) ? JSON.stringify(seg) : `'${seg}'`)).join(', ');
     }
-    // If resolution points outside HOME (e.g. via env override), keep the
-    // stable legacy template so generated path.join() calls remain valid.
+    // No relative path to write: `rel` is absolute (another Windows drive) or empty
+    // (the config dir is HOME itself). The hooks then name the default dir.
     return "'.gemini', 'antigravity'";
   }
   // All other runtimes: single source-of-truth fragment table (ADR-1239 Phase B,
@@ -1428,11 +1375,11 @@ if (hasHelp) {
   process.exit(0);
 }
 
-// computePathPrefix: implementation moved to runtimeArtifactConversion._computePathPrefix
+// computePathPrefix: implementation moved to runtimeArtifactConversion.computePathPrefix
 // (ADR-1508 / #1511 Phase 2 — single owner). The const binding above re-binds
 // it here for install.js's own internal call sites only — #2876 retired the
 // module.exports entry (zero consumers found; tests import
-// runtimeArtifactConversion._computePathPrefix directly).
+// runtimeArtifactConversion.computePathPrefix directly).
 // Original doc: Compute the path prefix used for `@file` references in installed
 // command/skill markdown. For global installs under $HOME uses $HOME/... form;
 // OpenCode always uses the absolute path (#2376 Windows, #2831 macOS/Linux).
@@ -1452,6 +1399,8 @@ const resolveBashRunner = hooksSurface.resolveBashRunner;
 // referencesHook: pure predicate over hook entry objects, shared between
 // install() and finishInstall() (ADR-857 phase 5f-1b).
 const referencesHook = hooksSurface.referencesHook;
+const gsdHookCallFile = hooksSurface.gsdHookCallFile;
+const indexHooks = hooksSurface.indexHooks;
 // applySettingsJsonHooks: mutates settings.hooks.* in place with all GSD-managed
 // hook registrations for settings.json-surface runtimes (ADR-857 phase 5f-1b).
 const applySettingsJsonHooks = hooksSurface.applySettingsJsonHooks;
@@ -1486,7 +1435,7 @@ const filterRuntimeNotesForTarget = runtimeArtifactConversion.filterRuntimeNotes
 // used to follow — bin/install.js had no internal caller for any of them (the
 // descriptor pipeline in runtimeArtifactConversion calls them directly).
 // (All call sites are below this line → no TDZ hazard.)
-const computePathPrefix = runtimeArtifactConversion._computePathPrefix;
+const computePathPrefix = runtimeArtifactConversion.computePathPrefix;
 // #2931 (ADR-1508): the windsurf converter family is single-sourced in the
 // conversion module. install.js re-binds (does not re-define) the one member
 // it still calls internally so there is exactly one body — the
@@ -1737,7 +1686,106 @@ function readSettings(settingsPath) {
  * at call time, after module evaluation, so the ordering is safe.
  */
 function writeSettings(settingsPath, settings) {
+  // #5037: the policy lives here, at the one seam every settings writer goes
+  // through — all five writeSettings call sites route through it: the primary
+  // finishInstall write, the #338 migration writes, the uninstall write and the
+  // Antigravity permissions write — so a symlinked destination is refused
+  // without GSD_ALLOW_SYMLINKED_DEST and written through (link kept) with it.
+  // uninstall() preflights its settings files the same way before removing
+  // anything, so a refused uninstall changes nothing. The #338
+  // migration preflights both of its destinations through
+  // resolveSettingsWriteTarget before its first write, so a refused migration
+  // writes neither file.
+  settingsPath = resolveSettingsWriteTarget(settingsPath);
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+}
+
+/** A settings hook whose command names a managed GSD script. */
+function isManagedSettingsHook(h) {
+  return Boolean(h) && typeof h.command === 'string' && isManagedHookCommand(h.command, { surface: 'settings-json' });
+}
+
+/**
+ * #7329: what the #338 move takes out of the shared file: a managed hook that does nothing but call its script.
+ * `sha256sum hooks/gsd-write-guard.js` is the team's own and stays.
+ */
+function isSharedGsdHook(h) {
+  return isManagedSettingsHook(h) && gsdHookCallFile(h) !== null;
+}
+
+/**
+ * #6648: remove the GSD-managed commands from a settings object's `hooks` (an Antigravity install of an earlier
+ * version registered them there, a key Antigravity never loads; the #338 migration moves them out of the shared
+ * settings.json). Groups and hooks that are not GSD's keep their place and bytes; a group or event that this empties
+ * is dropped, and so is `hooks` when it ends empty. Returns whether anything was removed.
+ */
+function pruneManagedSettingsHooks(settings, isOurs = isManagedSettingsHook) {
+  const hooks = settings && settings.hooks;
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return false;
+  let changed = false;
+  for (const eventName of Object.keys(hooks)) {
+    const entries = hooks[eventName];
+    if (!Array.isArray(entries)) continue;
+    const kept = [];
+    let eventChanged = false;
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object' || !Array.isArray(entry.hooks)) { kept.push(entry); continue; }
+      const remaining = entry.hooks.filter((h) => !isOurs(h));
+      if (remaining.length === entry.hooks.length) { kept.push(entry); continue; }
+      eventChanged = true;
+      if (remaining.length > 0) kept.push({ ...entry, hooks: remaining });
+    }
+    if (!eventChanged) continue;
+    changed = true;
+    if (kept.length === 0) delete hooks[eventName];
+    else hooks[eventName] = kept;
+  }
+  if (changed && Object.keys(hooks).length === 0) delete settings.hooks;
+  return changed;
+}
+
+/**
+ * #338: add the GSD commands of the shared settings' `hooks` to the local `hooks` object, which is mutated. Every
+ * hook isSharedGsdHook selects, which the move then prunes from the shared file, is in the local one under a matcher that
+ * covers its own. #7329: a group can also hold user commands; those stay in the shared file.
+ */
+function mergeSharedGsdHooks(sharedHooks, localHooks) {
+  for (const [eventName, entries] of Object.entries(sharedHooks)) {
+    if (!Array.isArray(entries)) continue;
+    let held; // the local hooks of this event, with those moved so far
+    for (const entry of entries) {
+      if (!entry || !Array.isArray(entry.hooks)) continue;
+      const gsdHooks = entry.hooks.filter(isSharedGsdHook);
+      if (gsdHooks.length === 0) continue;
+      // An own array, also for an event named `__proto__` or `constructor`.
+      if (!Object.hasOwn(localHooks, eventName) || !Array.isArray(localHooks[eventName])) {
+        Object.defineProperty(localHooks, eventName, { value: [], writable: true, enumerable: true, configurable: true });
+      }
+      // A hook goes unless the local file, or a group moved before it, holds that very hook under a covering matcher.
+      held ??= indexHooks(localHooks[eventName]);
+      const moved = { ...entry, hooks: [] };
+      for (const h of gsdHooks) {
+        if (held.covers(entry.matcher, h)) continue;
+        held.add(entry.matcher, h);
+        moved.hooks.push(h);
+      }
+      if (moved.hooks.length > 0) localHooks[eventName].push(moved);
+    }
+  }
+}
+
+/**
+ * #6648: refuse, before an Antigravity install writes anything, a symlinked settings.json that writeSettings would
+ * refuse at the end of it: same predicate, same GSD_ALLOW_SYMLINKED_DEST opt-in. `cleanRefusal` makes
+ * installAllRuntimes print the message alone, without a stack trace.
+ */
+function assertAntigravitySettingsWritable(settingsPath) {
+  try {
+    resolveSettingsWriteTarget(settingsPath);
+  } catch (err) {
+    if (Object.values(SETTINGS_SYMLINK_REFUSAL).includes(err.code)) err.cleanRefusal = true;
+    throw err;
+  }
 }
 
 // #2875 Part 2 (J8): model-override resolution (readGsdGlobalModelOverrides /
@@ -2132,7 +2180,7 @@ function convertClaudeToCopilotContent(content, isGlobal = false) {
   c = c.replace(/\.\/\.claude\//g, './.github/');
   c = c.replace(/\.claude\//g, '.github/');
   // CONV-07: Command name conversion (all gsd: references → gsd-)
-  c = c.replace(/gsd:/g, 'gsd-');
+  c = c.replace(/gsd:(?!\s)/g, 'gsd-');
   // Runtime-neutral agent name replacement (#766)
   c = neutralizeAgentReferences(c, 'copilot-instructions.md');
   return c;
@@ -2605,51 +2653,33 @@ function convertClaudeAgentToCopilotAgent(content, isGlobal = false) {
   return `${fm}\n${body}`;
 }
 
+// #6906: the Antigravity resolved-config-dir normalizer (built on computePathPrefix) and
+// the path rewrite that uses it live in runtimeArtifactConversion (single owner);
+// the one seam the dispatch below needs is re-bound here like computePathPrefix.
+const antigravityConfigDirOfPathPrefix = runtimeArtifactConversion._antigravityConfigDirOfPathPrefix;
+
 /**
  * Apply Antigravity-specific content conversion — path replacement + command name conversion.
  * Path mappings depend on install mode:
  *   Global: ~/.claude/skills/ → ~/.gemini/config/skills/ (#3738),
- *          ~/.claude/ → ~/.gemini/antigravity/, ./.claude/ → ./.agents/
+ *          ~/.claude/ → the resolved config dir (default ~/.gemini/antigravity/), ./.claude/ → ./.agents/
  *   Local:  ~/.claude/ → .agents/, ./.claude/ → ./.agents/
  * Applied to ALL Antigravity content (skills, agents, engine files).
  * @param {string} content - Source content to convert
  * @param {boolean} [isGlobal=false] - Whether this is a global install
+ * @param {string} [configDir] - #6906: the RESOLVED global config dir (env override
+ *   or probe-picked sibling). The non-skills `~/.claude` rewrite targets it; absent,
+ *   it falls back to the historical default `~/.gemini/antigravity`.
  */
-function convertClaudeToAntigravityContent(content, isGlobal = false) {
-  let c = filterRuntimeNotesForTarget(content, 'antigravity');
-  if (isGlobal) {
-    // #3738: global skills install under ~/.gemini/config/skills (the dir AGY
-    // scans for global discovery), so skills-path references must divert there
-    // — BEFORE the configHome rewrite below, which is correct for gsd-core
-    // runtime-file references (settings, workflows, VERSION) but wrong for the
-    // skills dir itself. Mirrors src/runtime-artifact-conversion.cts (ADR-1508
-    // keeps bin/install.js hand-authored; the two copies must stay in sync).
-    c = c.replace(/\$HOME\/\.claude\/skills\//g, '$HOME/.gemini/config/skills/');
-    c = c.replace(/~\/\.claude\/skills\//g, '~/.gemini/config/skills/');
-    // Bare skills form (no trailing slash) — must also precede the generic
-    // slash rule, which would otherwise divert it to the retired configHome
-    // path ($HOME/.gemini/antigravity/skills).
-    c = c.replace(/\$HOME\/\.claude\/skills\b/g, '$HOME/.gemini/config/skills');
-    c = c.replace(/~\/\.claude\/skills\b/g, '~/.gemini/config/skills');
-    c = c.replace(/\$HOME\/\.claude\//g, '$HOME/.gemini/antigravity/');
-    c = c.replace(/~\/\.claude\//g, '~/.gemini/antigravity/');
-    // Bare form (no trailing slash) — must come after slash form to avoid double-replace
-    c = c.replace(/\$HOME\/\.claude\b/g, '$HOME/.gemini/antigravity');
-    c = c.replace(/~\/\.claude\b/g, '~/.gemini/antigravity');
-  } else {
-    c = c.replace(/\$HOME\/\.claude\//g, '.agents/');
-    c = c.replace(/~\/\.claude\//g, '.agents/');
-    // Bare form (no trailing slash) — must come after slash form to avoid double-replace
-    c = c.replace(/\$HOME\/\.claude\b/g, '.agents');
-    c = c.replace(/~\/\.claude\b/g, '.agents');
-  }
-  c = c.replace(/\.\/\.claude\//g, './.agents/');
-  c = c.replace(/\.claude\//g, '.agents/');
-  // Command name conversion (all gsd: references → gsd-)
-  c = c.replace(/gsd:/g, 'gsd-');
-  // Runtime-neutral agent name replacement (#766)
-  c = neutralizeAgentReferences(c, 'GEMINI.md');
-  return c;
+function convertClaudeToAntigravityContent(content, isGlobal = false, configDir = undefined) {
+  // #3738 skills diversion, #6906 resolved-dir emission (one pass, then shielded from the
+  // later `.claude/` / `gsd:` rules), and the command-name conversion are single-sourced in
+  // the conversion module so the two copies cannot drift.
+  return runtimeArtifactConversion._convertAntigravityPaths(
+    filterRuntimeNotesForTarget(content, 'antigravity'),
+    isGlobal,
+    configDir,
+  );
 }
 
 // isGlobal is the 5th positional arg (3rd/4th are runtime/cmdNames passed by the skills wrapper). See runtime-artifact-layout skillsKind.
@@ -2658,8 +2688,9 @@ function convertClaudeToAntigravityContent(content, isGlobal = false) {
  * Transforms frontmatter to minimal name + description only.
  * Body passes through with path/command conversions applied.
  */
-function convertClaudeCommandToAntigravitySkill(content, skillName, _runtime = null, _cmdNames = null, isGlobal = false) {
-  const converted = convertClaudeToAntigravityContent(content, isGlobal);
+// configDir is the 6th positional arg (#6906): the resolved global config dir.
+function convertClaudeCommandToAntigravitySkill(content, skillName, _runtime = null, _cmdNames = null, isGlobal = false, configDir = undefined) {
+  const converted = convertClaudeToAntigravityContent(content, isGlobal, configDir);
   const { frontmatter, body } = extractFrontmatterAndBody(converted);
   if (!frontmatter) return converted;
 
@@ -2676,8 +2707,8 @@ function convertClaudeCommandToAntigravitySkill(content, skillName, _runtime = n
  * Convert a Claude agent (.md) to an Antigravity agent.
  * Uses Gemini tool names since Antigravity runs on Gemini 3 backend.
  */
-function convertClaudeAgentToAntigravityAgent(content, isGlobal = false) {
-  const converted = convertClaudeToAntigravityContent(content, isGlobal);
+function convertClaudeAgentToAntigravityAgent(content, isGlobal = false, configDir = undefined) {
+  const converted = convertClaudeToAntigravityContent(content, isGlobal, configDir);
   const { frontmatter, body } = extractFrontmatterAndBody(converted);
   if (!frontmatter) return converted;
 
@@ -2744,7 +2775,7 @@ const claudeToCursorTools = {
 function convertSlashCommandsToCursorSkillMentions(content) {
   // Keep leading "/" for slash commands; only normalize gsd: -> gsd-.
   // This preserves rendered "next step" commands like "/gsd-execute-phase 17".
-  return content.replace(/gsd:/gi, 'gsd-');
+  return content.replace(/gsd:(?!\s)/gi, 'gsd-');
 }
 
 function convertClaudeToCursorMarkdown(content) {
@@ -4589,12 +4620,12 @@ function generateCodexAgentToml(agentName, agentContent, modelOverrides = null, 
  */
 function cleanupCodexSkillMetadataSidecars(skillsDir, owns) {
   if (!fs.existsSync(skillsDir)) return;
-  // USER_OWNED_SKILL_DIRS (#2973) is the engine's one list. We MUST skip these
+  // isUserOwnedSkillDir (#2973) is the engine's one rule. We MUST skip these
   // dirs — their contents are user-generated and must never be modified by
   // GSD's install path.
   for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
     if (!entry.isDirectory() || !entry.name.startsWith('gsd-')) continue;
-    if (USER_OWNED_SKILL_DIRS.includes(entry.name)) continue; // preserve user content
+    if (isUserOwnedSkillDir(entry.name)) continue; // preserve user content
     // #5161: install keeps gsd-* dirs GSD does not own; their files are not
     // GSD's sidecars to clean.
     if (owns && !owns(entry.name)) continue;
@@ -4647,7 +4678,7 @@ function cleanupWindsurfLegacyDevinSkills(workspaceDir, owns) {
   // dir itself, so asking after a removal would report the removed dir as kept.
   // USER_OWNED_SKILL_DIRS (#2973) dirs are never candidates.
   const candidates = fs.readdirSync(legacySkillsDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith('gsd-') && !USER_OWNED_SKILL_DIRS.includes(entry.name));
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith('gsd-') && !isUserOwnedSkillDir(entry.name));
   const notOwned = owns ? candidates.filter((entry) => !owns(entry.name)).map((entry) => entry.name) : [];
 
   for (const entry of candidates) {
@@ -4711,7 +4742,7 @@ function cleanupMovedSkillsOldLocation(oldSkillsDir, prefix, owns) {
   // dir itself, so asking after a removal would report the removed dir as kept.
   // USER_OWNED_SKILL_DIRS (#2973) dirs are never candidates.
   const candidates = fs.readdirSync(oldSkillsDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix) && !USER_OWNED_SKILL_DIRS.includes(entry.name));
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix) && !isUserOwnedSkillDir(entry.name));
   const notOwned = owns ? candidates.filter((entry) => !owns(entry.name)).map((entry) => entry.name) : [];
 
   for (const entry of candidates) {
@@ -4808,13 +4839,16 @@ function generateCodexConfigBlock(_agents, _targetDir) {
 
 /**
  * Extract a user's pre-existing AgentsToml scalar assignments from a bare
- * `[agents]` table — every known scalar EXCEPT `max_depth` (which GSD manages
- * and always re-emits as 1). Returned as raw `key = value` line strings so
- * mergeCodexConfig can PRESERVE them in the managed block instead of silently
- * dropping the user's tuning when the bare `[agents]` table is purged (#2088
- * review finding: the loosened validator declares such a table legitimate, so
- * install must not destroy it). Only the first bare `[agents]` section is read;
+ * `[agents]` table — every known scalar EXCEPT `max_depth` (GSD-managed, always
+ * re-emitted as 1) — as raw lines so mergeCodexConfig and cleanup PRESERVE the
+ * user's tuning (#2088). Only the first bare `[agents]` section is read;
  * `[agents.<name>]` role tables are ignored. Fail-open → [].
+ * Own-line comments (#5992): every `#` line above a preserved scalar, back to
+ * the previous assignment or table header, is returned immediately before it,
+ * in order and uncapped. Blank lines are skipped without ending the run and
+ * are not returned. A table header or multiline-string interior ends the run;
+ * a run above a dropped key (`max_depth`, unknown, multiline-string start)
+ * goes with that key; a run with no following preserved scalar is not returned.
  * @returns {string[]}
  */
 function extractCodexUserAgentsScalars(content) {
@@ -4827,15 +4861,20 @@ function extractCodexUserAgentsScalars(content) {
   }
   if (!section) return preserved;
   const body = content.slice(section.headerEnd, section.end);
+  let commentRun = [];
   for (const record of getTomlLineRecords(body)) {
-    if (record.startsInMultilineString || record.tableHeader) continue;
+    if (record.startsInMultilineString || record.tableHeader) { commentRun = []; continue; }
     const trimmed = record.text.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (!trimmed) continue;
+    if (trimmed.startsWith('#')) { commentRun.push(trimmed); continue; }
+    const run = commentRun;
+    commentRun = [];
     if (!record.keySegments || record.keySegments.length !== 1) continue;
     const key = record.keySegments[0];
     if (key === 'max_depth') continue; // GSD-managed — GSD's value wins.
     if (!CODEX_AGENTS_TOML_SCALAR_KEYS.has(key)) continue;
     if (tomlAssignmentStartsMultilineString(record.text)) continue; // only its first line would be kept
+    for (const comment of run) preserved.push(comment); // no spread: a very long run would throw RangeError
     preserved.push(trimmed);
   }
   return preserved;
@@ -4850,7 +4889,8 @@ function extractCodexUserAgentsScalars(content) {
  */
 function spliceCodexAgentsScalars(block, scalarLines) {
   if (!scalarLines || scalarLines.length === 0) return block;
-  return block.replace(/(\n\[agents\]\n)(max_depth = )/, `$1${scalarLines.join('\n')}\n$2`);
+  // Replacer function: user comment/scalar text must never be read as `$&`, `$'`, `$$`, `$1` patterns.
+  return block.replace(/(\n\[agents\]\n)(max_depth = )/, (_m, head, tail) => `${head}${scalarLines.join('\n')}\n${tail}`);
 }
 
 /**
@@ -5797,10 +5837,21 @@ function stripLeakedGsdCodexSections(content) {
 
   for (const section of leakedSections) {
     cleaned += content.slice(cursor, section.start);
-    cursor = section.end;
+    // #5992: own-line comments closing the bare `[agents]` body (after its last
+    // setting, or above the next table) are the user's documentation; keep them
+    // in place exactly as uninstall does. Scalars are re-emitted by the merge.
+    cursor = !section.array && section.path === 'agents'
+      ? managedTomlSectionRemovalEnd(content, section)
+      : section.end;
   }
 
   cleaned += content.slice(cursor);
+  // A section removed from offset 0 must not leave the blank separator that
+  // followed it as a leading blank line (the next install would drop it, so
+  // consecutive installs would differ).
+  if (leakedSections[0].start === 0) {
+    cleaned = cleaned.replace(/^(?:[ \t]*\r?\n)+/, '');
+  }
   return collapseTomlBlankLines(cleaned);
 }
 
@@ -6925,13 +6976,38 @@ const __atomicWrittenTmps = hooksSurface.__atomicWrittenTmps;
  *
  * Table headers inside multiline strings do not start the "rest" region (the
  * record parser already excludes them via startsInMultilineString).
+ * `attachAcrossBlank: false` (region above the marker): a file banner above a
+ * blank line is not the first table's comment, so only a touching run moves (#5992).
  */
-function splitTopLevelKeys(content) {
-  for (const record of getTomlLineRecords(content)) {
+function splitTopLevelKeys(content, { attachAcrossBlank = true } = {}) {
+  const records = getTomlLineRecords(content);
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
     if (record.tableHeader && !record.startsInMultilineString) {
+      // #5992: an own-line comment run above the first header documents that
+      // table, so it stays with the table, with any blank lines between kept
+      // (unless attachAcrossBlank is false: then a blank line detaches it).
+      const isPlain = (r) => !r.startsInMultilineString;
+      let commentEnd = i;
+      while (
+        attachAcrossBlank && commentEnd > 0 && isPlain(records[commentEnd - 1]) &&
+        records[commentEnd - 1].text.trim() === ''
+      ) commentEnd--;
+      let splitAt = i;
+      if (
+        commentEnd > 0 && isPlain(records[commentEnd - 1]) &&
+        records[commentEnd - 1].text.trimStart().startsWith('#')
+      ) {
+        splitAt = commentEnd;
+        while (
+          splitAt > 0 && isPlain(records[splitAt - 1]) &&
+          records[splitAt - 1].text.trimStart().startsWith('#')
+        ) splitAt--;
+      }
+      const start = records[splitAt].start;
       return {
-        topLevel: content.slice(0, record.start).trim(),
-        rest: content.slice(record.start).trim(),
+        topLevel: content.slice(0, start).trim(),
+        rest: content.slice(start).trim(),
       };
     }
   }
@@ -6972,6 +7048,47 @@ function isRefusedSymlinkedDest(filePath) {
 function symlinkedDestRefusal(filePath) {
   return `${filePath} is a symlink; refusing to change it. ` +
     'Re-run with GSD_ALLOW_SYMLINKED_DEST=1 to edit the file it points at (the link is kept).';
+}
+
+const SETTINGS_SYMLINK_REFUSAL = Object.freeze({
+  REFUSED: 'settings_symlink_refused',
+  DANGLING: 'settings_symlink_dangling',
+});
+
+/**
+ * #5037: the path a settings.json write must target. atomicWriteFileSync ends in a
+ * rename(2) that REPLACES a symlink at the destination, so a dotfiles-managed
+ * `settings.json -> ~/dotfiles/settings.json` became a plain file and the user's
+ * copy never saw the merge. Same policy as the hooks.json writers (#5978): refuse
+ * a symlink without GSD_ALLOW_SYMLINKED_DEST, refuse a dangling link whatever the
+ * opt-in says (it has no target to follow), and with the opt-in resolve to the
+ * real target so the link is kept. The Codex config.toml writers (#5301, #5716)
+ * share the refuse/write-through shape but delegate the dangling refusal to the
+ * install-root guard that covers their surfaces — settings.json sits outside that
+ * guard, so this seam enforces the dangling refusal itself. ENOENT is a fresh
+ * install creating the file, not a classification failure; any other lstat failure
+ * (EACCES, ELOOP) cannot be classified as "not a link", so it is not written
+ * through.
+ */
+function resolveSettingsWriteTarget(settingsPath) {
+  let stat;
+  try {
+    stat = fs.lstatSync(settingsPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return settingsPath;
+    throw err;
+  }
+  if (!stat.isSymbolicLink()) return settingsPath;
+  if (!isSymlinkedDestOptIn()) {
+    throw Object.assign(new Error(symlinkedDestRefusal(settingsPath)), { code: SETTINGS_SYMLINK_REFUSAL.REFUSED });
+  }
+  if (!fs.existsSync(settingsPath)) {
+    throw Object.assign(
+      new Error(`${settingsPath} is a dangling symlink, refusing to replace it or write through it.`),
+      { code: SETTINGS_SYMLINK_REFUSAL.DANGLING },
+    );
+  }
+  return fs.realpathSync(settingsPath);
 }
 
 /**
@@ -7112,7 +7229,7 @@ function mergeCodexConfigContent(existing, gsdBlock) {
     // default real-world layout: user tables precede the marker) would merely
     // capture them into THAT table instead of [agents], and the schema
     // validator is blind to non-agents tables.
-    const beforeSplit = before ? splitTopLevelKeys(before) : { topLevel: '', rest: '' };
+    const beforeSplit = before ? splitTopLevelKeys(before, { attachAcrossBlank: false }) : { topLevel: '', rest: '' };
     const { topLevel: afterTopLevel, rest: afterTables } = splitTopLevelKeys(afterUser);
 
     const parts = [];
@@ -7628,7 +7745,7 @@ function recordDefaultsProvenance(gsdDir, runtime, defaults, setNow) {
       changed = true;
     }
   }
-  if (changed) atomicWriteFileSync(path.join(gsdDir, DEFAULTS_PROVENANCE_NAME), JSON.stringify(prov, null, 2) + '\n', 'utf8');
+  if (changed) atomicWriteFileSync(planDefaults(gsdDir).provenance.dest, JSON.stringify(prov, null, 2) + '\n', 'utf8');
 }
 
 /** @returns {boolean} true when it removed or reverted something */
@@ -7675,20 +7792,34 @@ function revertNonClaudeDefaults(runtime) {
   }
 }
 
+// #7312: one warning per run for a defaults.json that is left alone, not one per runtime.
+// (A repaired file is valid for the next runtime. When its fresh write failed, each
+// runtime tries again and prints its own "Could not write" line.)
+const _warnedDefaultsProblems = new Set();
+
 /**
- * #2834: Write ~/.gsd/defaults.json for non-Claude runtimes — sets
- * resolve_model_ids="omit" (so resolveModelInternal() returns '' instead of
- * Claude aliases the runtime can't resolve) and runtime=<runtime> (so
- * resolveRuntime() resolves correctly out of the box). MUST be called BEFORE
- * installCodexConfig (or any other step that reads defaults.json at generation
- * time), so a clean first install produces correctly-model-routed agent TOMLs.
- * No-op for Claude runtimes (Claude is the resolveRuntime fallback + has native
- * model aliases). Preserves an explicit `true` opt-in and existing values.
+ * #2834: Write ~/.gsd/defaults.json for non-Claude runtimes — resolve_model_ids="omit"
+ * (no Claude aliases) and runtime=<runtime>. MUST run BEFORE any step that writes
+ * agent files: installCodexConfig reads the file (#2834), and the stale-bake guard
+ * takes a newer one for a later edit (#7312). No-op for Claude runtimes. Keeps an
+ * explicit `true` and existing values, so the stored `runtime` is the first
+ * non-Claude one. A file that is not a JSON object is copied, then written fresh
+ * (#1657); one that cannot be read, or copied, is left alone (#7312).
+ * Returns the take-back of the runtime's first claim in the provenance file, for a
+ * failed install, else null. So a failed re-install keeps what it wrote (also
+ * "omit" over a user's `false`): the older install uses the keys. Known limit: when
+ * two installs of the same runtime overlap and the first fails, it takes back keys
+ * that the second uses.
  */
 function writeNonClaudeDefaults(runtime) {
-  if (hostBehaviorsFor(runtime).nativeModelAliases || process.env.GSD_TEST_MODE) return;
+  if (hostBehaviorsFor(runtime).nativeModelAliases || process.env.GSD_TEST_MODE) return null;
   const gsdDir = path.join(resolveGsdHome(), '.gsd'); // #5017: GSD_HOME-aware, like the loader
-  const defaultsPath = path.join(gsdDir, 'defaults.json');
+  const defaultsPath = planDefaults(gsdDir).defaults.dest;
+  const claims = () => Object.values(readDefaultsProvenance(gsdDir).keys)
+    .some((entry) => Array.isArray(entry?.runtimes) && entry.runtimes.includes(runtime));
+  let firstClaim = false;
+  let mtimeBefore = null;
+  let mtimeWritten = null;
   let releaseLock = null;
   try {
     fs.mkdirSync(gsdDir, { recursive: true });
@@ -7699,10 +7830,23 @@ function writeNonClaudeDefaults(runtime) {
     // parse errors and treats a corrupt file as absent, which would silently
     // degrade model resolution everywhere until repaired by hand).
     releaseLock = acquireInstallMigrationLock(gsdDir);
-    let defaults = {};
-    try { defaults = JSON.parse(fs.readFileSync(defaultsPath, 'utf8')); } catch { /* new file */ }
-    if (defaults === null || typeof defaults !== 'object' || Array.isArray(defaults)) {
-      defaults = {};
+    const claimedBefore = claims();
+    mtimeBefore = mtimeSecondsOf(defaultsPath);
+    let { defaults, problem, broken } = readDefaultsForWrite(defaultsPath);
+    let copyPath = null;
+    if (broken) {
+      try {
+        copyPath = copyBrokenDefaults(defaultsPath, broken);
+      } catch (e) {
+        problem = `is not a valid JSON object and could not be copied (${e.code || e.message})`;
+      }
+    }
+    if (problem) {
+      const warned = `${defaultsPath}\0${problem}`;
+      if (_warnedDefaultsProblems.has(warned)) return null;
+      _warnedDefaultsProblems.add(warned);
+      console.log(`  ${yellow}⚠${reset} ${defaultsPath} ${problem}, so model settings were not written. Fix the file and run the installer again.`);
+      return null;
     }
     const applied = [];
     // Three-valued domain: false/absent → aliases; true → full IDs; "omit" → ''.
@@ -7718,16 +7862,26 @@ function writeNonClaudeDefaults(runtime) {
       applied.push(`Set runtime: "${runtime}" in ~/.gsd/defaults.json`);
     }
     if (applied.length > 0) {
-      atomicWriteFileSync(defaultsPath, JSON.stringify(defaults, null, 2) + '\n', 'utf8');
+      try {
+        atomicWriteFileSync(defaultsPath, JSON.stringify(defaults, null, 2) + '\n', 'utf8');
+      } catch (e) {
+        if (copyPath) removeDefaultsCopy(copyPath, defaultsPath); // the original is still there
+        throw e;
+      }
       for (const message of applied) console.log(`  ${green}✓${reset} ${message}`);
+    }
+    if (copyPath) {
+      console.log(`  ${yellow}⚠${reset} ${defaultsPath} was not a valid JSON object, so its settings were not in effect. A copy is at ${copyPath}; repair it and move the settings back.`);
     }
     recordDefaultsProvenance(gsdDir, runtime, defaults, {
       resolve_model_ids: shouldDefaultToOmit,
       runtime: applied.some((m) => m.startsWith('Set runtime:')),
     });
+    firstClaim = !claimedBefore && claims();
   } catch (e) {
     console.log(`  ${yellow}⚠${reset} Could not write ~/.gsd/defaults.json: ${e.message}`);
   } finally {
+    mtimeWritten = mtimeSecondsOf(defaultsPath); // under the lock
     if (releaseLock) {
       try {
         releaseLock();
@@ -7738,6 +7892,101 @@ function writeNonClaudeDefaults(runtime) {
       }
     }
   }
+  if (!firstClaim) return null;
+  return () => takeBackDefaultsClaim(runtime, defaultsPath, mtimeBefore, mtimeWritten);
+}
+
+/**
+ * What defaults.json holds: `defaults` ({} for a missing or blank file, and with
+ * `broken` (the bytes that were judged) for text that is not a JSON object), or
+ * `problem` when it cannot be read. The bounded reader also refuses a FIFO and a
+ * file over 1 MiB (#5759).
+ */
+function readDefaultsForWrite(defaultsPath) {
+  let bytes;
+  try {
+    bytes = readSmallRegularFileBuffer(defaultsPath, CONFIG_MAX_BYTES);
+  } catch (e) {
+    return { problem: `could not be read (${e.code})` };
+  }
+  const text = bytes === null ? '' : bytes.toString('utf8');
+  if (text.trim() === '') return { defaults: {} };
+  let parsed = null;
+  try { parsed = JSON.parse(text); } catch { /* broken */ }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { defaults: {}, broken: bytes };
+  }
+  return { defaults: parsed };
+}
+
+/**
+ * #7312: keep the bytes of a broken defaults.json before it is written fresh, as
+ * `.bak`, `.bak.1`, `.bak.2`, … Created exclusively, so an earlier copy stays,
+ * and with the mode of the original, as the file can hold keys. Returns the path.
+ */
+function copyBrokenDefaults(defaultsPath, bytes) {
+  const mode = fs.statSync(defaultsPath).mode & 0o777;
+  for (let n = 0; ; n += 1) {
+    const copyPath = n === 0 ? `${defaultsPath}.bak` : `${defaultsPath}.bak.${n}`;
+    let fd;
+    try {
+      fd = fs.openSync(copyPath, 'wx', mode);
+    } catch (e) {
+      if (e.code === 'EEXIST') continue;
+      throw e;
+    }
+    try {
+      fs.fchmodSync(fd, mode); // the umask may have narrowed it
+      fs.writeFileSync(fd, bytes);
+      fs.fsyncSync(fd);
+    } catch (e) {
+      removeDefaultsCopy(copyPath, defaultsPath); // a partial copy, made just now
+      throw e;
+    } finally {
+      fs.closeSync(fd);
+    }
+    return copyPath;
+  }
+}
+
+/** Remove a copy that this run made. Never throws, so the first error stays; a copy that stays is named. */
+function removeDefaultsCopy(copyPath, defaultsPath) {
+  try {
+    fs.rmSync(copyPath, { force: true });
+  } catch (e) {
+    console.log(`  ${yellow}⚠${reset} ${copyPath}, a copy of ${defaultsPath}, could not be removed (${e.code || e.message}).`);
+  }
+}
+
+/** Modification time in seconds, or null when the file is not there. */
+function mtimeSecondsOf(file) {
+  try { return fs.statSync(file).mtimeMs / 1000; } catch { return null; }
+}
+
+/**
+ * #7312: a failed install gives its runtime's share of ~/.gsd back, as the
+ * uninstall does. The revert rewrites defaults.json, and a new time is newer
+ * than the agent files of an earlier install, which the stale-bake guard
+ * reports. So the earlier time comes back, unless somebody edited the file
+ * after this install wrote it. Never throws.
+ */
+function takeBackDefaultsClaim(runtime, defaultsPath, mtimeBefore, mtimeWritten) {
+  const sameTime = (a, b) => a !== null && b !== null && Math.abs(a - b) < 0.001;
+  const untouched = sameTime(mtimeSecondsOf(defaultsPath), mtimeWritten);
+  revertNonClaudeDefaults(runtime);
+  if (!untouched || mtimeBefore === null) return;
+  const now = mtimeSecondsOf(defaultsPath);
+  if (now === null || sameTime(now, mtimeBefore)) return;
+  try {
+    fs.utimesSync(defaultsPath, now, mtimeBefore);
+  } catch (e) {
+    console.log(`  ${yellow}⚠${reset} Could not restore the time of ~/.gsd/defaults.json: ${e.message}`);
+  }
+}
+
+/** Take back, in reverse order, the claim of every runtime that has not finished, and empty the list. */
+function takeBackUnfinishedDefaults(unfinished) {
+  for (const { takeBack } of unfinished.splice(0).reverse()) takeBack();
 }
 
 function installCodexConfig(targetDir, agentsSrc, sandboxTier = 'codex-agent-sandbox') {
@@ -8457,14 +8706,18 @@ const RUNTIME_CONTENT_DISPATCH = {
   },
   antigravity: {
     mdSkipGenericRewrite: true,
-    md: (content, ctx) => convertClaudeToAntigravityContent(content, ctx.isGlobal),
+    // #6906: the resolved config dir is recovered from the install's pathPrefix, so a
+    // `--config-dir` / ANTIGRAVITY_CONFIG_DIR install names its own dir in gsd-core/ too.
+    md: (content, ctx) => convertClaudeToAntigravityContent(content, ctx.isGlobal, antigravityConfigDirOfPathPrefix(ctx.pathPrefix)),
     mdReattributeAfter: true,
+    // The config dir is not passed for .cjs/.js: the path would be spliced unescaped into
+    // source literals, and a quote in it makes the installed file unparseable.
     js: (content, ctx) => convertClaudeToAntigravityContent(content, ctx.isGlobal),
   },
   cursor: {
     md: (content) => convertClaudeToCursorMarkdown(content),
     js: (content) => {
-      content = content.replace(/gsd:/gi, 'gsd-');
+      content = content.replace(/gsd:(?!\s)/gi, 'gsd-');
       content = content.replace(/\.claude\/skills\//g, '.cursor/skills/');
       content = content.replace(/CLAUDE\.md/g, '.cursor/rules/');
       content = content.replace(/\bClaude Code\b/g, 'Cursor');
@@ -8475,7 +8728,7 @@ const RUNTIME_CONTENT_DISPATCH = {
     md: (content) => convertClaudeToWindsurfMarkdown(content),
     js: (content) => {
       // Workspace skills install to .devin/ (Devin Desktop preferred dir, #1085).
-      content = content.replace(/gsd:/gi, 'gsd-');
+      content = content.replace(/gsd:(?!\s)/gi, 'gsd-');
       content = content.replace(/\.claude\/skills\//g, '.devin/skills/');
       content = content.replace(/CLAUDE\.md/g, '.devin/rules');
       content = content.replace(/\bClaude Code\b/g, 'Windsurf');
@@ -8571,6 +8824,36 @@ const RUNTIME_CONTENT_DISPATCH = {
 };
 
 /**
+ * #6747: whether `pathPrefix` (the install root as computePathPrefix derives it for a global
+ * install) is the runtime's own default home, ignoring every config-dir environment variable.
+ * `--config-dir`, COPILOT_HOME and the like make it differ.
+ */
+function isDefaultGlobalInstallRoot(runtime, pathPrefix) {
+  const defaultPrefix = computePathPrefix({
+    isGlobal: true,
+    isOpencode: hostBehaviorsFor(runtime).skipHomePrefixSubstitution === true,
+    isWindowsHost: process.platform === 'win32',
+    resolvedTarget: path.resolve(getDefaultGlobalConfigDir(runtime)).replace(/\\/g, '/'),
+    homeDir: os.homedir().replace(/\\/g, '/'),
+  });
+  return defaultPrefix === pathPrefix;
+}
+
+/**
+ * #6747: the profile workflow, for an install root that is not the default home. The source
+ * names the Claude default home; the generic rewrite then retargets every path below to the
+ * install root. `write-profile` gets the install root's USER-PROFILE.md (it would otherwise
+ * resolve the runtime's default home) and the refresh backup moves next to the profile. Pure.
+ */
+function retargetProfileWorkflowToInstallRoot(content) {
+  return content
+    .split('gsd_run query write-profile --input "$ANALYSIS_PATH" --json')
+    .join('gsd_run query write-profile --input "$ANALYSIS_PATH" --profile-path "$HOME/.claude/gsd-core/USER-PROFILE.md" --json')
+    .split('$HOME/.claude/USER-PROFILE.backup.md')
+    .join('$HOME/.claude/gsd-core/USER-PROFILE.backup.md');
+}
+
+/**
  * Recursively copy directory, replacing paths in .md files
  * Deletes existing destDir first to remove orphaned files from previous versions
  * @param {string} srcDir - Source directory
@@ -8609,30 +8892,23 @@ function copyWithPathReplacement(srcDir, destDir, pathPrefix, runtime, isCommand
   }
   fs.mkdirSync(destDir, { recursive: true });
 
-  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  // #7472: the install plan lists this tree; applyPlannedFiles repeats the confinement and
+  // symlink checks per file and skips a source that vanished after the listing (#3333).
+  const { files, dirs } = planSpecTree(srcDir, destDir, isCommand ? 'command-bodies' : 'payload', {
+    commandTomlRename: isCommand && Boolean(RUNTIME_CONTENT_DISPATCH[runtime]?.mdTomlRenameOnCommand),
+    runtime,
+  });
+  for (const dir of dirs) fs.mkdirSync(dir, { recursive: true });
 
-  for (const entry of entries) {
-    const srcPath = path.join(srcDir, entry.name);
-    const destPath = path.join(destDir, entry.name);
-
-    // #3333: srcPath was enumerated by readdirSync above, but a filesystem is not
-    // transactional — the file it named can vanish between listing and this read
-    // (a concurrent process, or another test in this suite writing/cleaning up a
-    // fixture inside this same real directory). Treat "gone by the time we get
-    // here" as benign and skip it, never a fatal crash of the whole install.
-    if (!entry.isDirectory() && !fs.existsSync(srcPath)) {
-      continue;
-    }
-
-    if (entry.isDirectory()) {
-      copyWithPathReplacement(srcPath, destPath, pathPrefix, runtime, isCommand, isGlobal, confinementRoot);
-    } else if (entry.name.endsWith('.md')) {
-      const dispatch = RUNTIME_CONTENT_DISPATCH[runtime] || {};
-      const ctx = { isCommand, isGlobal, dirName, pathPrefix, entryName: entry.name, runtime };
-
+  // The content of one .md / .js / .cjs file as this runtime installs it; null = copy verbatim.
+  const rewriteSpecTreeFile = (source, { source: srcPath }) => {
+    const entry = { name: path.basename(srcPath) };
+    const dispatch = RUNTIME_CONTENT_DISPATCH[runtime] || {};
+    const ctx = { isCommand, isGlobal, dirName, pathPrefix, entryName: entry.name, runtime };
+    if (entry.name.endsWith('.md')) {
       // Replace ~/.claude/ and $HOME/.claude/ and ./.claude/ with runtime-appropriate paths
       // Skip generic replacement for Copilot/Antigravity — their converters handle all paths
-      let content = fs.readFileSync(srcPath, 'utf8');
+      let content = source;
 
       // #2930 (epic #1671 Phase 3): strip `<!-- gsd:section -->` markers
       // BEFORE any per-runtime rewrite so a `.claude/` -> `.windsurf/` regex
@@ -8672,6 +8948,14 @@ function copyWithPathReplacement(srcDir, destDir, pathPrefix, runtime, isCommand
       content = stampInstalledContent(content);
 
       content = filterRuntimeNotesForTarget(content, runtime);
+
+      // #6747: a GLOBAL install into a non-default root (--config-dir, COPILOT_HOME, CLAUDE_CONFIG_DIR…)
+      // has its profile workflow hand the install root's USER-PROFILE.md to write-profile, which
+      // would otherwise resolve the runtime's default home. A default global install and every
+      // --local install keep the source text, so they stay byte-identical.
+      if (isGlobal && !isDefaultGlobalInstallRoot(runtime, pathPrefix)) {
+        content = retargetProfileWorkflowToInstallRoot(content);
+      }
 
       if (!dispatch.mdSkipGenericRewrite) {
         // #4377: with a project-relative prefix, mask `${VAR:-default}` shell
@@ -8739,29 +9023,26 @@ function copyWithPathReplacement(srcDir, destDir, pathPrefix, runtime, isCommand
       // Re-run attribution after converter for runtimes that need it (copilot, antigravity)
       if (dispatch.mdReattributeAfter) content = processAttribution(content, getCommitAttribution(runtime));
 
-      // Rename .md → .toml for command files (unused since gemini removal, #1928)
-      const finalPath = (dispatch.mdTomlRenameOnCommand && isCommand) ? destPath.replace(/\.md$/, '.toml') : destPath;
-      fs.writeFileSync(finalPath, content);
-    } else if (entry.name.endsWith('.cjs') || entry.name.endsWith('.js')) {
-      const dispatch = RUNTIME_CONTENT_DISPATCH[runtime] || {};
-      if (dispatch.js) {
-        const ctx = { isCommand, isGlobal, dirName, pathPrefix, entryName: entry.name, runtime };
-        let content = fs.readFileSync(srcPath, 'utf8');
-        content = dispatch.js(content, ctx);
-        fs.writeFileSync(destPath, content);
-      } else {
-        fs.copyFileSync(srcPath, destPath);
-      }
-    } else {
-      fs.copyFileSync(srcPath, destPath);
+      // #6979: a runtime whose file tools never expand `$HOME` reads `~/` in prose.
+      content = runtimeArtifactConversion._tildeProsePathsForRuntime(content, runtime, pathPrefix);
+
+      return content;
     }
-  }
+    return dispatch.js ? dispatch.js(source, ctx) : null;
+  };
+
+  applyPlannedFiles(files, {
+    rootDir: confinementRoot,
+    transforms: { 'spec-tree': rewriteSpecTreeFile },
+    symlinkRefusal: copyWithPathReplacementSymlinkRefusalMessage,
+    skipVanishedSource: true,
+  });
 }
 
 /**
  * Clean up orphaned hook registrations from settings.json
  */
-function cleanupOrphanedHooks(settings) {
+function cleanupOrphanedHooks(settings, { shared = false } = {}) {
   const orphanedHookPatterns = [
     'gsd-notify.sh',  // Removed in v1.6.x
     'hooks/statusline.js',  // Renamed to gsd-statusline.js in v1.9.0
@@ -8769,6 +9050,12 @@ function cleanupOrphanedHooks(settings) {
     'gsd-intel-session.js',  // Removed in v1.9.2
     'gsd-intel-prune.js',  // Removed in v1.9.2
   ];
+  // #7329: the shared settings.json is the team's file. Only a hook that does nothing but call a retired `gsd-*`
+  // file is GSD's to remove there, its statusLine is not rewritten, and the caller reports the removal once the file
+  // is written.
+  const isOrphaned = (h) => (shared
+    ? orphanedHookPatterns.includes(gsdHookCallFile(h))
+    : orphanedHookPatterns.some(pattern => h.command.includes(pattern)));
 
   let cleanedHooks = false;
 
@@ -8777,24 +9064,24 @@ function cleanupOrphanedHooks(settings) {
     for (const eventType of Object.keys(settings.hooks)) {
       const hookEntries = settings.hooks[eventType];
       if (Array.isArray(hookEntries)) {
-        // Filter out entries that contain orphaned hooks
-        const filtered = hookEntries.filter(entry => {
-          if (entry.hooks && Array.isArray(entry.hooks)) {
-            // Check if any hook in this entry matches orphaned patterns
-            const hasOrphaned = entry.hooks.some(h =>
-              h.command && orphanedHookPatterns.some(pattern => h.command.includes(pattern))
-            );
-            if (hasOrphaned) {
-              cleanedHooks = true;
-              return false;  // Remove this entry
-            }
-          }
-          return true;  // Keep this entry
-        });
-        settings.hooks[eventType] = filtered;
+        // Remove the orphaned commands only; a group goes when this leaves it empty (#7329).
+        const kept = [];
+        for (const entry of hookEntries) {
+          if (!entry || !Array.isArray(entry.hooks)) { kept.push(entry); continue; }
+          const remaining = entry.hooks.filter(h => !(h && typeof h.command === 'string'
+            && isOrphaned(h)));
+          if (remaining.length === entry.hooks.length) { kept.push(entry); continue; }
+          cleanedHooks = true;
+          if (remaining.length > 0) kept.push({ ...entry, hooks: remaining });
+        }
+        if (kept.length === 0 && hookEntries.length > 0) delete settings.hooks[eventType];
+        else settings.hooks[eventType] = kept;
       }
     }
+    if (cleanedHooks && Object.keys(settings.hooks).length === 0) delete settings.hooks;
   }
+
+  if (shared) return settings;
 
   if (cleanedHooks) {
     console.log(`  ${green}✓${reset} Removed orphaned hook registrations`);
@@ -8828,6 +9115,7 @@ function cleanupOrphanedHooks(settings) {
  *   - agent hooks require a "prompt" field
  *   - command hooks require a "command" field
  *   - entries must have a valid "hooks" array (non-array/missing is removed)
+ *   - null or non-object entries and hooks are removed
  *
  * @param {object} settings - The settings object (mutated in place)
  * @returns {object} The same settings object
@@ -8844,14 +9132,18 @@ function validateHookFields(settings) {
     // Pass 1: validate each entry, building a new array without mutation
     const validated = [];
     for (const entry of hookEntries) {
-      // Entries without a hooks sub-array are structurally invalid — remove them
-      if (!entry.hooks || !Array.isArray(entry.hooks)) {
+      // Null entries and entries without a hooks sub-array are structurally invalid — remove them
+      if (!entry || !Array.isArray(entry.hooks)) {
         fixedHooks = true;
         continue;
       }
 
       // Filter invalid hooks within the entry
       const validHooks = entry.hooks.filter(h => {
+        if (!h || typeof h !== 'object') {
+          fixedHooks = true;
+          return false;
+        }
         if (h.type === 'agent' && !h.prompt) {
           fixedHooks = true;
           return false;
@@ -9042,6 +9334,20 @@ function reclaimKimiHooksRoot(kimiHooksRoot) {
 }
 
 /**
+ * #5037/#5952: the settings files an uninstall cleans, as names under its targetDir:
+ * settings.json, plus a local install's per-scope file (settings.local.json for Claude, #338).
+ * One owner, so the pre-removal symlink preflight and the step-6 cleanup read the same list.
+ */
+function uninstallSettingsFileNames(isGlobal, runtime, resolvedScope) {
+  const localFile = !isGlobal
+    ? ((resolvedScope && resolvedScope.settingsFile)
+      || (hostBehaviorsFor(runtime).settingsFileByScope || {}).local
+      || null)
+    : null;
+  return localFile && localFile !== 'settings.json' ? ['settings.json', localFile] : ['settings.json'];
+}
+
+/**
  * Uninstall GSD from the specified directory for a specific runtime
  * Removes only GSD-specific files/directories, preserves user content
  * @param {boolean} isGlobal - Whether to uninstall from global or local
@@ -9143,6 +9449,17 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
     return;
   }
 
+  // #5950: same policy for a symlinked Cursor hooks.json, refused before anything is removed.
+  if (hostBehaviorsFor(runtime).hooksJsonSurface) {
+    const cursorRefusal = hooksSurface.cursorHooksJsonRemovalRefusal(targetDir);
+    if (cursorRefusal) {
+      console.error(`  ${yellow}⚠${reset} ${cursorRefusal}`);
+      console.error('  Nothing was uninstalled.\n');
+      process.exitCode = 1;
+      return;
+    }
+  }
+
   // #5978: a symlinked Windsurf hooks.json holding GSD entries is refused without
   // GSD_ALLOW_SYMLINKED_DEST. Refuse here, before anything is removed, so a refused run leaves
   // the link, its target and every other GSD file exactly as they were (as #5946 does for Copilot).
@@ -9150,6 +9467,18 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
     const windsurfRefusal = hooksSurface.windsurfHooksJsonRemovalRefusal(targetDir);
     if (windsurfRefusal) {
       console.error(`  ${yellow}⚠${reset} ${windsurfRefusal}`);
+      console.error('  Nothing was uninstalled.\n');
+      process.exitCode = 1;
+      return;
+    }
+  }
+
+  // #6648: the same for Antigravity's native hooks.json (symlink without GSD_ALLOW_SYMLINKED_DEST, unparseable file).
+  if (resolveInstallPlan(runtime).hooksSurface === 'antigravity-hooks-json') {
+    // A symlinked settings.json is refused by the #5037 preflight below.
+    const antigravityRefusal = hooksSurface.antigravityHooksJsonRemovalRefusal(antigravityHooksJsonDir(isGlobal, targetDir), targetDir);
+    if (antigravityRefusal) {
+      console.error(`  ${yellow}⚠${reset} ${antigravityRefusal}`);
       console.error('  Nothing was uninstalled.\n');
       process.exitCode = 1;
       return;
@@ -9165,6 +9494,38 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
     );
     if (kimiRefusal) {
       console.error(`  ${yellow}⚠${reset} ${kimiRefusal}`);
+      console.error('  Nothing was uninstalled.\n');
+      process.exitCode = 1;
+      return;
+    }
+  }
+
+  // #5037: a symlinked settings file is refused without GSD_ALLOW_SYMLINKED_DEST (and a dangling one always). Refuse here, before anything is removed, so a refused run leaves the install whole instead of deleting the hook scripts while settings still registers them.
+  {
+    const _preflightSettingsFiles = uninstallSettingsFileNames(isGlobal, runtime, _resolveScopeSafe(isGlobal ? 'global' : 'local', runtime));
+    for (const _preflightName of _preflightSettingsFiles) {
+      try {
+        resolveSettingsWriteTarget(path.join(targetDir, _preflightName));
+      } catch (err) {
+        if (!err || !Object.values(SETTINGS_SYMLINK_REFUSAL).includes(err.code)) throw err;
+        console.error(`  ${yellow}⚠${reset} ${err.message}`);
+        console.error('  Nothing was uninstalled.\n');
+        process.exitCode = 1;
+        return;
+      }
+    }
+  }
+
+  // #5953: Codex's hooks.json strip runs after skills, agent .toml files and config.toml are removed,
+  // so a hooks.json it cannot read, parse or rewrite used to throw over a half-removed install.
+  // Refuse here, before anything is removed, over the same events the strip below removes.
+  if (hostBehaviorsFor(runtime).tomlConfigInstall) {
+    const codexHooksRefusal = hooksSurface.codexHooksJsonRemovalRefusal(
+      targetDir,
+      ['SessionStart', ...CODEX_EXTENDED_HOOK_EVENTS],
+    );
+    if (codexHooksRefusal) {
+      console.error(`  ${yellow}⚠${reset} ${codexHooksRefusal}`);
       console.error('  Nothing was uninstalled.\n');
       process.exitCode = 1;
       return;
@@ -9487,6 +9848,17 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
     } catch { /* best-effort */ }
   }
 
+  // 1b-antigravity (#6648): remove this install's GSD named hooks from Antigravity's native hooks.json (the file goes
+  // only when nothing else remains). The adapter and the hook scripts under <configDir>/hooks are removed with the
+  // shared GSD hooks below (the adapter is in MANAGED_HOOKS).
+  if (resolveInstallPlan(runtime).hooksSurface === 'antigravity-hooks-json') {
+    const antigravityHooksJsonCleanup = hooksSurface.removeAntigravityHooksJson(antigravityHooksJsonDir(isGlobal, targetDir), targetDir);
+    if (antigravityHooksJsonCleanup.changed) {
+      removedCount++;
+      console.log(`  ${green}✓${reset} Removed GSD-managed Antigravity hooks from hooks.json`);
+    }
+  }
+
   // 1c. Claude local: remove flat gsd-*.md commands from commands/ (current layout,
   //     #1367 fix). Also remove legacy commands/gsd/ subdirectory from prior installs.
   if (!isGlobal && hostBehaviorsFor(runtime).localInstallStyle === 'legacy-flat') {
@@ -9658,25 +10030,29 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
       console.log(`  ${green}✓${reset} Removed gsd-core/`);
     } else {
       const stagedProfile = stageUserArtifacts(gsdDir, USER_OWNED_ARTIFACTS, _gsdDirStagingRoot);
-      // Preserve the ORIGINAL truthy-content check exactly: an existing but
-      // EMPTY USER-PROFILE.md was (and still is) silently not restored —
-      // matching prior behavior byte-for-byte rather than widening scope.
-      const preservedProfile = stagedProfile.names.includes('USER-PROFILE.md')
-        ? fs.readFileSync(path.join(stagedProfile.filesDir, 'USER-PROFILE.md'), 'utf8')
-        : null;
+      // #6747: the staged batch can hold more than USER-PROFILE.md (its refresh backup is
+      // user-owned too, and a profile can be empty while the backup is not), so the batch
+      // is restored when ANY staged file has content. An all-empty batch is still not
+      // restored, exactly as an empty USER-PROFILE.md alone never was.
+      const stagedNames = stagedProfile.names;
+      const hasStagedContent = stagedNames.some(
+        (name) => fs.readFileSync(path.join(stagedProfile.filesDir, name), 'utf8').length > 0,
+      );
 
       fs.rmSync(gsdDir, { recursive: true });
       removedCount++;
       console.log(`  ${green}✓${reset} Removed gsd-core/`);
 
       // Restore user-generated files
-      if (preservedProfile) {
+      if (hasStagedContent) {
         try {
           restoreStagedUserArtifacts(gsdDir, stagedProfile);
           discardStagedUserArtifacts(stagedProfile);
-          console.log(`  ${green}✓${reset} Preserved gsd-core/USER-PROFILE.md`);
+          for (const name of stagedNames) {
+            console.log(`  ${green}✓${reset} Preserved gsd-core/${name}`);
+          }
         } catch (err) {
-          console.error(`  ${red}✗${reset} Failed to restore USER-PROFILE.md: ${err.message}`);
+          console.error(`  ${red}✗${reset} Failed to restore ${stagedNames.join(', ')}: ${err.message}`);
         }
       } else {
         // #2875 defect fix: same empty-file orphan leak as the legacy
@@ -9892,14 +10268,7 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
   // #5952: a local install of a runtime with a per-scope settings file (local Claude, #338)
   // registered its hooks in that file (settings.local.json), not settings.json, so both are
   // cleaned: settings.json still holds the entries of an install that predates the routing.
-  const _localSettingsFile = !isGlobal
-    ? ((_resolvedUninstallScope && _resolvedUninstallScope.settingsFile)
-      || (hostBehaviorsFor(runtime).settingsFileByScope || {}).local
-      || null)
-    : null;
-  const _uninstallSettingsFiles = _localSettingsFile && _localSettingsFile !== 'settings.json'
-    ? ['settings.json', _localSettingsFile]
-    : ['settings.json'];
+  const _uninstallSettingsFiles = uninstallSettingsFileNames(isGlobal, runtime, _resolvedUninstallScope);
   for (const _settingsFileName of _uninstallSettingsFiles) {
   const settingsPath = path.join(targetDir, _settingsFileName);
   if (fs.existsSync(settingsPath)) {
@@ -9921,13 +10290,14 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
     // Remove GSD hooks from settings — per-hook granularity to preserve
     // user hooks that share an entry with a GSD hook (#1755 followup).
     // Includes the 3 Qwen-only events added in #788 (SubagentStop, Stop,
-    // PreCompact, also registered for Claude in #770), the 3 Antigravity-only
-    // events added in #776 (BeforeAgent, AfterAgent, BeforeModel), and the
-    // Claude-only FileChanged event added in #770 — safe to iterate for all
-    // runtimes; installs that don't register these events simply find no
-    // entries and skip.
-    for (const eventName of ['SessionStart', 'PostToolUse', 'AfterTool', 'PreToolUse', 'BeforeTool', 'SubagentStop', 'Stop', 'PreCompact', 'BeforeAgent', 'AfterAgent', 'BeforeModel', 'FileChanged']) {
-      if (settings.hooks && settings.hooks[eventName]) {
+    // PreCompact, also registered for Claude in #770), SubagentStart (Qwen,
+    // CodeBuddy), the 3 Antigravity-only events added in #776 (BeforeAgent,
+    // AfterAgent, BeforeModel), and the Claude-only FileChanged event added in
+    // #770 — safe to iterate for all runtimes; installs that don't register
+    // these events simply find no entries and skip.
+    for (const eventName of ['SessionStart', 'PostToolUse', 'AfterTool', 'PreToolUse', 'BeforeTool', 'SubagentStart', 'SubagentStop', 'Stop', 'PreCompact', 'BeforeAgent', 'AfterAgent', 'BeforeModel', 'FileChanged']) {
+      // #7517: an event that is no list holds no GSD entry and stays as it is.
+      if (settings.hooks && Array.isArray(settings.hooks[eventName])) {
         const before = JSON.stringify(settings.hooks[eventName]);
         settings.hooks[eventName] = settings.hooks[eventName]
           .map(entry => {
@@ -9955,7 +10325,7 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
     }
 
     // Clean up empty hooks object
-    if (settings.hooks && Object.keys(settings.hooks).length === 0) {
+    if (settings.hooks && settingsShapeError(settings.hooks) === null && Object.keys(settings.hooks).length === 0) {
       delete settings.hooks;
     }
 
@@ -10012,7 +10382,13 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
     if (resolveInstallPlan(runtime).finishPermissionWriter === 'antigravity' && settings.permissions) {
       let antigravityPermissionsModified = false;
       if (Array.isArray(settings.permissions.allow)) {
-        const gsdRules = new Set(buildAntigravityAllowRules(targetDir));
+        // #6906: also remove the configDir-relative agents/skills rules earlier
+        // versions wrote (they matched nothing on a global install, but they are
+        // GSD-owned strings an upgrade must not leave behind).
+        const gsdRules = new Set([
+          ...buildAntigravityAllowRules(targetDir, { isGlobal }),
+          ...buildAntigravityLegacyAllowRules(targetDir, { isGlobal }),
+        ]);
         const before = settings.permissions.allow.length;
         settings.permissions.allow = settings.permissions.allow.filter((e) => !gsdRules.has(e));
         if (settings.permissions.allow.length !== before) {
@@ -10234,7 +10610,10 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
     const emptySettingsPath = path.join(targetDir, 'settings.json');
     try {
       const parsed = JSON.parse(fs.readFileSync(emptySettingsPath, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 0) {
+      // #5948: a symlinked settings.json is the user's link to a file they own; rmSync would delete the
+      // link itself. Leave it in place, with the opt-in set or not.
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 0
+        && !fs.lstatSync(emptySettingsPath).isSymbolicLink()) {
         fs.rmSync(emptySettingsPath, { force: true });
         removedCount++;
         console.log(`  ${green}✓${reset} Removed empty settings.json`);
@@ -10284,6 +10663,64 @@ function writeJsoncConfig(configPath, originalText, config, edits) {
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n');
 }
 
+/** #7517: why parsed settings cannot take GSD's entries, or null when they are a JSON object. */
+function settingsShapeError(value) {
+  return require(path.join(_gsdLibDir, 'config-file-read.cjs')).configShapeError(value);
+}
+
+/** #7517: `value` when it is a JSON object; otherwise throws, so a writer skips the file as for a syntax error. */
+function requireJsonObject(value) {
+  const shapeError = settingsShapeError(value);
+  if (shapeError !== null) throw new Error(shapeError);
+  return value;
+}
+
+/** #7517: why `settings.hooks` cannot take GSD's entries, or null when it can (absent and null read as empty). */
+function hooksShapeError(settings) {
+  const hooks = settings.hooks;
+  if (hooks === undefined || hooks === null) return null;
+  return settingsShapeError(hooks) === null ? null : '`hooks` value that is not an object';
+}
+
+/** The kind of a parsed JSON value, for a message that must not show the value. */
+function valueKind(value) {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'a list';
+  return typeof value === 'object' ? 'an object' : `a ${typeof value}`;
+}
+
+/** #7517: the events of `hooks` that hold a value and no list, with that value as it is now. */
+function nonListHookEvents(hooks) {
+  if (!hooks || typeof hooks !== 'object') return [];
+  return Object.entries(hooks)
+    .filter(([, value]) => value !== null && !Array.isArray(value))
+    .map(([event, value]) => ({ event, kind: valueKind(value), text: JSON.stringify(value) }));
+}
+
+/**
+ * #7517: say which of those values GSD replaced in `hooks`. An event GSD does not add to keeps its value and is not
+ * named, so no list of events is kept here: each install is compared with what it found.
+ */
+function reportReplacedHookEvents(found, hooks, file) {
+  const { printablePath } = require(path.join(_gsdLibDir, 'config-file-read.cjs'));
+  for (const { event, kind, text } of found) {
+    if (JSON.stringify(hooks?.[event]) === text) continue;
+    console.log(`  ${yellow}⚠${reset} "hooks.${printablePath(event)}" in ${file} was ${kind}, not a list, so it is replaced`);
+  }
+}
+
+/**
+ * #7517: true when GSD may put its entries into `container[key]`: it is absent or null, or an object (a list with
+ * `list`). A value of another kind is the user's, so it is left as it is and `file` is named.
+ */
+function canTakeEntries(container, key, file, { list = false } = {}) {
+  const value = container[key];
+  if (value === undefined || value === null) return true;
+  if (list ? Array.isArray(value) : settingsShapeError(value) === null) return true;
+  console.log(`  ${yellow}⚠${reset} "${key}" in ${file} is not ${list ? 'a list' : 'an object'}, so it is left as it is`);
+  return false;
+}
+
 /**
  * Configure OpenCode permissions to allow reading GSD reference docs
  * This prevents permission prompts when GSD accesses the gsd-core directory
@@ -10308,7 +10745,7 @@ function configureOpencodePermissions(isGlobal = true, configDir = null) {
     try {
       const content = fs.readFileSync(configPath, 'utf8');
       originalText = content;
-      config = parseJsonc(content);
+      config = requireJsonObject(parseJsonc(content));
     } catch (e) {
       // Cannot parse - DO NOT overwrite user's config
       const configFile = path.basename(configPath);
@@ -10319,15 +10756,19 @@ function configureOpencodePermissions(isGlobal = true, configDir = null) {
     }
   }
 
-  // OpenCode also allows a top-level string permission like "allow".
-  // In that case, path-specific permission entries are unnecessary.
+  // #7517: a `permission` that takes no entries skips only the read and external_directory ones, not the MCP
+  // registration below. OpenCode's short form "allow" covers the path already, so it is not named.
+  const configFile = path.basename(configPath);
+  let permission = null;
   if (typeof config.permission === 'string') {
-    return;
-  }
-
-  // Ensure permission structure exists
-  if (!config.permission || typeof config.permission !== 'object') {
-    config.permission = {};
+    if (config.permission !== 'allow') {
+      // Cut and escaped: the value is the user's and goes to a terminal.
+      const { printablePath } = require(path.join(_gsdLibDir, 'config-file-read.cjs'));
+      const shown = printablePath(config.permission.slice(0, 20)) + (config.permission.length > 20 ? '...' : '');
+      console.log(`  ${yellow}⚠${reset} "permission" in ${configFile} is "${shown}", so it is left as it is`);
+    }
+  } else if (canTakeEntries(config, 'permission', configFile)) {
+    permission = config.permission = config.permission || {};
   }
 
   // Build the GSD path using the actual config directory
@@ -10341,23 +10782,24 @@ function configureOpencodePermissions(isGlobal = true, configDir = null) {
   const edits = [];
 
   // Configure read permission
-  if (!config.permission.read || typeof config.permission.read !== 'object') {
-    config.permission.read = {};
-  }
-  if (config.permission.read[gsdPath] !== 'allow') {
-    config.permission.read[gsdPath] = 'allow';
-    edits.push({ path: ['permission', 'read', gsdPath], value: 'allow' });
-    modified = true;
+  // #7517: "allow" already covers the path; any other value that is no object is the user's.
+  if (permission && permission.read !== 'allow' && canTakeEntries(permission, 'read', configFile)) {
+    permission.read = permission.read || {};
+    if (permission.read[gsdPath] !== 'allow') {
+      permission.read[gsdPath] = 'allow';
+      edits.push({ path: ['permission', 'read', gsdPath], value: 'allow' });
+      modified = true;
+    }
   }
 
   // Configure external_directory permission (the safety guard for paths outside)
-  if (!config.permission.external_directory || typeof config.permission.external_directory !== 'object') {
-    config.permission.external_directory = {};
-  }
-  if (config.permission.external_directory[gsdPath] !== 'allow') {
-    config.permission.external_directory[gsdPath] = 'allow';
-    edits.push({ path: ['permission', 'external_directory', gsdPath], value: 'allow' });
-    modified = true;
+  if (permission && permission.external_directory !== 'allow' && canTakeEntries(permission, 'external_directory', configFile)) {
+    permission.external_directory = permission.external_directory || {};
+    if (permission.external_directory[gsdPath] !== 'allow') {
+      permission.external_directory[gsdPath] = 'allow';
+      edits.push({ path: ['permission', 'external_directory', gsdPath], value: 'allow' });
+      modified = true;
+    }
   }
 
   // ADR-1239 Phase D / #1682 — register the companion MCP server (Phase 4) so
@@ -10367,17 +10809,17 @@ function configureOpencodePermissions(isGlobal = true, configDir = null) {
   // Local-stdio schema per OpenCode config (packages/core/src/config/mcp.ts).
   // `-p @opengsd/gsd-core` resolves the `gsd-mcp-server` bin from this package
   // (bin name != package name) regardless of global-install state.
-  if (!config.mcp || typeof config.mcp !== 'object') {
-    config.mcp = {};
-  }
-  if (config.mcp.gsd === undefined) {
-    config.mcp.gsd = {
-      type: 'local',
-      command: ['npx', '-y', '-p', PACKAGE_NAME, 'gsd-mcp-server', GSD_MCP_NO_PROMPTS_FLAG],
-      enabled: true,
-    };
-    edits.push({ path: ['mcp', 'gsd'], value: config.mcp.gsd });
-    modified = true;
+  if (canTakeEntries(config, 'mcp', configFile)) {
+    config.mcp = config.mcp || {};
+    if (config.mcp.gsd === undefined) {
+      config.mcp.gsd = {
+        type: 'local',
+        command: ['npx', '-y', '-p', PACKAGE_NAME, 'gsd-mcp-server', GSD_MCP_NO_PROMPTS_FLAG],
+        enabled: true,
+      };
+      edits.push({ path: ['mcp', 'gsd'], value: config.mcp.gsd });
+      modified = true;
+    }
   }
 
   if (!modified) {
@@ -10413,7 +10855,7 @@ function configureKiloPermissions(isGlobal = true, configDir = null) {
     try {
       const content = fs.readFileSync(configPath, 'utf8');
       originalText = content;
-      config = parseJsonc(content);
+      config = requireJsonObject(parseJsonc(content));
     } catch (e) {
       // Cannot parse - DO NOT overwrite user's config
       const configFile = path.basename(configPath);
@@ -10424,10 +10866,12 @@ function configureKiloPermissions(isGlobal = true, configDir = null) {
     }
   }
 
-  // Ensure permission structure exists
-  if (!config.permission || typeof config.permission !== 'object') {
-    config.permission = {};
+  // Ensure permission structure exists. A top-level "allow" already covers the path.
+  const configFile = path.basename(configPath);
+  if (config.permission === 'allow' || !canTakeEntries(config, 'permission', configFile)) {
+    return;
   }
+  config.permission = config.permission || {};
 
   // Build the GSD path using the actual config directory
   // Use ~ shorthand if it's in the default location, otherwise use full path
@@ -10440,23 +10884,24 @@ function configureKiloPermissions(isGlobal = true, configDir = null) {
   const edits = [];
 
   // Configure read permission
-  if (!config.permission.read || typeof config.permission.read !== 'object') {
-    config.permission.read = {};
-  }
-  if (config.permission.read[gsdPath] !== 'allow') {
-    config.permission.read[gsdPath] = 'allow';
-    edits.push({ path: ['permission', 'read', gsdPath], value: 'allow' });
-    modified = true;
+  // #7517: "allow" already covers the path; any other value that is no object is the user's.
+  if (config.permission.read !== 'allow' && canTakeEntries(config.permission, 'read', configFile)) {
+    config.permission.read = config.permission.read || {};
+    if (config.permission.read[gsdPath] !== 'allow') {
+      config.permission.read[gsdPath] = 'allow';
+      edits.push({ path: ['permission', 'read', gsdPath], value: 'allow' });
+      modified = true;
+    }
   }
 
   // Configure external_directory permission (the safety guard for paths outside project)
-  if (!config.permission.external_directory || typeof config.permission.external_directory !== 'object') {
-    config.permission.external_directory = {};
-  }
-  if (config.permission.external_directory[gsdPath] !== 'allow') {
-    config.permission.external_directory[gsdPath] = 'allow';
-    edits.push({ path: ['permission', 'external_directory', gsdPath], value: 'allow' });
-    modified = true;
+  if (config.permission.external_directory !== 'allow' && canTakeEntries(config.permission, 'external_directory', configFile)) {
+    config.permission.external_directory = config.permission.external_directory || {};
+    if (config.permission.external_directory[gsdPath] !== 'allow') {
+      config.permission.external_directory[gsdPath] = 'allow';
+      edits.push({ path: ['permission', 'external_directory', gsdPath], value: 'allow' });
+      modified = true;
+    }
   }
 
   if (!modified) {
@@ -10490,14 +10935,43 @@ function toTildePosixPath(absPath) {
  * only ever contributes to `allow` — never deny/ask (those are user-owned risk
  * decisions this installer has no business making).
  */
-function buildAntigravityAllowRules(configDir) {
-  const gsdPath = toTildePosixPath(configDir);
+function buildAntigravityAllowRules(configDir, { isGlobal = false, stripTrailing = true } = {}) {
+  // A trailing separator on ANTIGRAVITY_CONFIG_DIR / --config-dir must not reach the rule
+  // strings (`<dir>//gsd-core/*` matches nothing). Stripped here, where the rules are
+  // built, not in toTildePosixPath (shared) or the env resolution (shared by every runtime).
+  // stripTrailing:false reproduces the earlier (buggy) `//` strings, for legacy cleanup only.
+  const rootDir = stripTrailing ? (configDir.replace(/[\\/]+$/, '') || configDir) : configDir;
+  const gsdPath = toTildePosixPath(rootDir);
+  // #6906: a GLOBAL install writes skills and agents under the layout kind's `home`
+  // (the global-discovery dir, #3738), not under configDir, so those two rules name
+  // the descriptor-resolved dest dirs. gsd-core/ and hooks/ stay under configDir.
+  // A local install (and an unresolvable layout) keeps the configDir-relative rules.
+  const kindDir = (kindName) => {
+    const dest = isGlobal ? _kindDestDirSafe('antigravity', rootDir, 'global', kindName) : null;
+    return dest ? toTildePosixPath(dest) : `${gsdPath}/${kindName}`;
+  };
   return [
     `read_file(${gsdPath}/gsd-core/*)`,
-    `read_file(${gsdPath}/agents/gsd-*)`,
-    `read_file(${gsdPath}/skills/gsd-*)`,
+    `read_file(${kindDir('agents')}/gsd-*)`,
+    `read_file(${kindDir('skills')}/gsd-*)`,
     `command(node ${gsdPath}/hooks/*)`,
   ];
+}
+
+/**
+ * GSD-owned allow rules earlier versions wrote for this config dir and that the
+ * current rules no longer produce: the configDir-relative agents/skills pair
+ * (#6906) and the same rules with an unstripped trailing separator (`<dir>//...`),
+ * whether or not the config dir of this run ends in one.
+ * Exact GSD path strings only; never matches a user-authored rule.
+ */
+function buildAntigravityLegacyAllowRules(configDir, { isGlobal = false } = {}) {
+  const current = new Set(buildAntigravityAllowRules(configDir, { isGlobal }));
+  return [
+    ...buildAntigravityAllowRules(configDir),
+    ...buildAntigravityAllowRules(configDir, { stripTrailing: false }),
+    ...buildAntigravityAllowRules(`${configDir.replace(/[\\/]+$/, '')}/`, { stripTrailing: false }),
+  ].filter((rule, i, all) => !current.has(rule) && all.indexOf(rule) === i);
 }
 
 /**
@@ -10511,7 +10985,8 @@ function buildAntigravityAllowRules(configDir) {
  * (installSurface: 'settings-json', writesSharedSettings: true) — unlike
  * Kilo/OpenCode, which write a separate native config file. This function
  * re-reads the file (already containing GSD's hooks by the time finishInstall
- * reaches this call) and only appends to permissions.allow.
+ * reaches this call), appends the current GSD rules to permissions.allow and
+ * prunes the legacy GSD rules from it (#6906).
  *
  * Non-destructive + idempotent: only `permissions.allow` is touched; an
  * existing user permissions block (including any deny/ask entries, or
@@ -10538,17 +11013,30 @@ function configureAntigravityPermissions(isGlobal = true, configDir = null) {
     // Cannot parse — DO NOT overwrite user's config (readSettings already warned).
     return;
   }
+  // #7517: rules added to anything but an object never reach the file.
+  const shapeError = settingsShapeError(config);
+  if (shapeError !== null) {
+    console.log(`  ${yellow}⚠${reset} Skipping permission config: ${shapeError} (settings.json)`);
+    console.log(`    ${dim}Your config was NOT modified.${reset}`);
+    return;
+  }
 
   // Ensure permission structure exists
-  if (!config.permissions || typeof config.permissions !== 'object' || Array.isArray(config.permissions)) {
-    config.permissions = {};
-  }
-  if (!Array.isArray(config.permissions.allow)) {
-    config.permissions.allow = [];
-  }
+  if (!canTakeEntries(config, 'permissions', 'settings.json')) return;
+  config.permissions = config.permissions || {};
+  if (!canTakeEntries(config.permissions, 'allow', 'settings.json', { list: true })) return;
+  config.permissions.allow = config.permissions.allow || [];
 
   let modified = false;
-  for (const rule of buildAntigravityAllowRules(antigravityConfigDir)) {
+  // #6906: a re-install prunes the GSD-owned legacy rules (the agents/skills pair under
+  // the current config dir, `//` strings) so an upgrade does not leave them beside the new ones.
+  const legacy = new Set(buildAntigravityLegacyAllowRules(antigravityConfigDir, { isGlobal }));
+  const kept = config.permissions.allow.filter((e) => !legacy.has(e));
+  if (kept.length !== config.permissions.allow.length) {
+    config.permissions.allow = kept;
+    modified = true;
+  }
+  for (const rule of buildAntigravityAllowRules(antigravityConfigDir, { isGlobal })) {
     if (!config.permissions.allow.includes(rule)) {
       config.permissions.allow.push(rule);
       modified = true;
@@ -10606,8 +11094,7 @@ function configureAntigravityMcpConfig(isGlobal = true, configDir = null) {
   let config = {};
   if (fs.existsSync(configPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      config = (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+      config = requireJsonObject(JSON.parse(fs.readFileSync(configPath, 'utf8')));
     } catch (e) {
       // Cannot parse - DO NOT overwrite user's config
       console.log(`  ${yellow}⚠${reset} Could not parse mcp_config.json - skipping MCP companion config`);
@@ -10617,9 +11104,8 @@ function configureAntigravityMcpConfig(isGlobal = true, configDir = null) {
     }
   }
 
-  if (!config.mcpServers || typeof config.mcpServers !== 'object' || Array.isArray(config.mcpServers)) {
-    config.mcpServers = {};
-  }
+  if (!canTakeEntries(config, 'mcpServers', 'mcp_config.json')) return;
+  config.mcpServers = config.mcpServers || {};
 
   if (config.mcpServers.gsd !== undefined) {
     return; // Already configured (or a user-owned override) — never clobber.
@@ -10644,9 +11130,8 @@ function configureAntigravityMcpConfig(isGlobal = true, configDir = null) {
  * @param {object} settings - the in-memory settings object finishInstall will write
  */
 function mergeGsdMcpServerIntoSettings(settings) {
-  if (!settings.mcpServers || typeof settings.mcpServers !== 'object' || Array.isArray(settings.mcpServers)) {
-    settings.mcpServers = {};
-  }
+  if (!canTakeEntries(settings, 'mcpServers', 'settings.json')) return;
+  settings.mcpServers = settings.mcpServers || {};
   if (settings.mcpServers.gsd === undefined) {
     settings.mcpServers.gsd = {
       command: 'npx',
@@ -10728,33 +11213,13 @@ function generateManifest(dir, baseDir) {
   return manifest;
 }
 
+// #6331: one implementation, shared with surface apply (src/install-engine.cts).
 function normalizeInstallRelativePath(relPath) {
-  if (typeof relPath !== 'string' || relPath.trim() === '' || relPath.includes('\0')) {
-    return null;
-  }
-  if (path.isAbsolute(relPath) || path.win32.isAbsolute(relPath)) {
-    return null;
-  }
-  const normalized = relPath.replace(/\\/g, '/');
-  const segments = normalized.split('/');
-  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
-    return null;
-  }
-  return segments.join('/');
+  return installEngine.normalizeInstallRelativePath(relPath);
 }
 
 function resolveInstallRelativePath(baseDir, relPath) {
-  const normalized = normalizeInstallRelativePath(relPath);
-  if (!normalized) return null;
-  const root = path.resolve(baseDir);
-  const fullPath = path.resolve(root, normalized);
-  if (fullPath !== root && !fullPath.startsWith(root + path.sep)) {
-    return null;
-  }
-  if (hasExistingSymlinkBetween(root, fullPath, { allowOptInFollow: isSymlinkedDestOptIn() })) {
-    return null;
-  }
-  return { relPath: normalized, fullPath };
+  return installEngine.resolveInstallRelativePath(baseDir, relPath);
 }
 
 // hasExistingSymlinkBetween: moved to src/install-engine.cts (ADR-1239 Phase B).
@@ -11019,7 +11484,7 @@ function writeManifest(configDir, runtime = DEFAULT_RUNTIME, options = {}) {
     }
   }
 
-  fs.writeFileSync(path.join(configDir, MANIFEST_NAME), JSON.stringify(manifest, null, 2));
+  fs.writeFileSync(planInstallManifest(configDir).dest, JSON.stringify(manifest, null, 2));
   return manifest;
 }
 
@@ -11039,16 +11504,18 @@ function claudeLeakPatternsFor(runtime) {
 
 /**
  * Post-install leak scan over the installed manifest files: `[{ file, count }]` for every host-read
- * `.md`/`.toml` that still carries a Claude-only form. Read-only: it reads each listed file under
- * `targetDir` and writes nothing.
+ * `.md`/`.toml` that still carries a Claude-only form. Read-only: it reads each listed file where the
+ * runtime's layout puts it and writes nothing.
  */
-function collectInstalledClaudeLeaks({ targetDir, manifestFiles, runtime }) {
+function collectInstalledClaudeLeaks({ targetDir, manifestFiles, runtime, isGlobal = false }) {
   const leaked = [];
   const patterns = claudeLeakPatternsFor(runtime);
   // The corpus is scanned when something reads it as converted text: Windsurf's workflow wrappers delegate
   // to it (#1629), and a runtime that rewrites its corpus (rewritesClaudeOnlyForms, #4779) converts it.
   const behaviors = hostBehaviorsFor(runtime);
   const corpusIsConverted = behaviors.installsCommandBodiesForWorkflowDelegation || behaviors.rewritesClaudeOnlyForms === true;
+  // #6903: a global install may write agents/ and skills/ to a home of their own.
+  const outOfRootRoots = isGlobal ? outOfRootManifestRoots(runtime, targetDir, 'global') : [];
   for (const relPath of manifestFiles) {
     const fileName = path.basename(relPath);
     if (!(fileName.endsWith('.md') || fileName.endsWith('.toml'))) continue;
@@ -11064,7 +11531,7 @@ function collectInstalledClaudeLeaks({ targetDir, manifestFiles, runtime }) {
     const posixRelPath = relPath.replace(/\\/g, '/');
     if (!corpusIsConverted
       && (posixRelPath.startsWith('gsd-core/commands/') || posixRelPath.startsWith('gsd-core/agents/'))) continue;
-    const fullPath = path.join(targetDir, relPath);
+    const fullPath = resolveManifestKeyDiskPath(targetDir, relPath, outOfRootRoots);
     let content;
     try {
       content = fs.readFileSync(fullPath, 'utf8');
@@ -11085,39 +11552,101 @@ function collectInstalledClaudeLeaks({ targetDir, manifestFiles, runtime }) {
 }
 
 /**
+ * #6747: the `{ prefix, root }` pairs for manifest keys whose files are written outside `installRoot`:
+ * the agents/ and skills/ kinds when the runtime's layout gives them a `home` override
+ * (Antigravity global -> $HOME/.gemini/config/{agents,skills}). Same resolution writeManifest uses to
+ * hash them. Empty when everything lives under the install root.
+ */
+function outOfRootManifestRoots(runtime, installRoot, scope) {
+  const roots = [];
+  const base = path.resolve(installRoot);
+  const outside = (dir) => {
+    const rel = path.relative(base, path.resolve(dir));
+    return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+  };
+  const agentsDir = _kindDestDirSafe(runtime, installRoot, scope, 'agents')
+    || _kindDestDirSafe(runtime, installRoot, scope, 'kimi-agents');
+  if (agentsDir && outside(agentsDir)) roots.push({ prefix: 'agents/', root: agentsDir });
+  let layout = null;
+  try { layout = resolveRuntimeArtifactLayout(runtime, installRoot, scope); } catch { layout = null; }
+  const skills = installEngine.manifestSkillsRedirect(runtime, layout, installRoot);
+  if (skills) roots.push({ prefix: skills.prefix, root: skills.root });
+  return roots;
+}
+
+/**
+ * The on-disk path of manifest key `relPath`: under `rootDir`, unless the key sits under one of
+ * `outOfRootRoots`' prefixes (#6747). Containment is checked on the redirected path; a key that
+ * would escape its root keeps the rootDir join (the caller's read fails and skips it).
+ */
+function resolveManifestKeyDiskPath(rootDir, relPath, outOfRootRoots) {
+  for (const { prefix, root } of outOfRootRoots) {
+    if (!relPath.startsWith(prefix)) continue;
+    const ref = resolveInstallRelativePath(root, relPath.slice(prefix.length));
+    if (ref) return ref.fullPath;
+  }
+  return path.join(rootDir, relPath);
+}
+
+/**
  * The two content rewrites install() runs on manifest-listed files AFTER the first writeManifest
  * (#5954): the Codex `@~/.claude/gsd-core/` include rewrite (#4667) and the Copilot / Antigravity /
  * Kimi include retarget (#5123, global installs only). Applied to `relPaths` under `rootDir` (the
  * install dir, or the staging dir populatePristineDir builds baselines in, so a regenerated baseline
  * has the bytes the manifest records). `installRoot` is the real install dir the retarget prefix is
- * computed for. Returns true when any file changed.
+ * computed for. Returns true when any file changed. The Codex rewrite targets the config dir in use
+ * (#6903).
  *
- * #5123: the Copilot and Antigravity converters write their DEFAULT home
- * into `@` includes and Kimi's prompt converter leaves a prose "GSD core/"
- * path, none of which exist when the payload lives somewhere else. Point
- * them at the real install root (the same `$HOME/…` / absolute prefix the
- * other runtimes use). Global installs only: a local install resolves
- * against its project, which the converters already handle.
+ * #5123: Copilot's converter writes its DEFAULT home into `@` includes and
+ * Kimi's leaves a prose "GSD core/" path; neither exists when the payload
+ * lives elsewhere, so point them at the real install root. Antigravity's
+ * converter already emits the resolved dir (#6906). Global installs only.
  */
 function rewriteInstalledIncludes({ rootDir, relPaths, runtime, isGlobal, installRoot }) {
+  // #6747: both rewrites below must reach the manifest keys that live OUTSIDE the install root
+  // (Antigravity's global agents/ and skills/ in $HOME/.gemini/config, Codex's $HOME/.agents/skills),
+  // which reference gsd-core/ at the install root. Only the real install dir has such roots; a
+  // staging dir holds every key under itself.
+  const outOfRootRoots = (isGlobal && path.resolve(rootDir) === path.resolve(installRoot))
+    ? outOfRootManifestRoots(runtime, installRoot, 'global')
+    : [];
   let rewrittenAny = false;
   const behaviors = hostBehaviorsFor(runtime);
   const textTargets = relPaths.filter((relPath) => {
     const fileName = path.basename(relPath);
     return (fileName.endsWith('.md') || fileName.endsWith('.toml')) && fileName !== 'CHANGELOG.md';
   });
+  const includePrefix = isGlobal
+    ? runtimeArtifactConversion.computePathPrefix({
+      isGlobal: true,
+      isOpencode: false,
+      resolvedTarget: path.resolve(installRoot), // a trailing slash must not make the default dir look custom
+      homeDir: os.homedir(),
+    })
+    : null;
   if (behaviors.rewriteClaudeAtIncludes) {
+    // #6903: the Codex converter has already turned some `~/.claude` includes into `~/.codex`, so both
+    // are sources here. They go to the config dir in use; the default dir (and a local install) keeps
+    // the `~` or `$HOME` the source had. An include that already names the config dir stays (`--config-dir ~/.codex/gsd-core/x`).
+    const customPrefix = includePrefix !== null && includePrefix !== '$HOME/.codex/' ? includePrefix : null;
     for (const relPath of textTargets) {
-      const rewritePath = path.join(rootDir, relPath);
+      const rewritePath = resolveManifestKeyDiskPath(rootDir, relPath, outOfRootRoots);
       let rewriteContent;
       try {
         rewriteContent = fs.readFileSync(rewritePath, 'utf8');
       } catch (_rewriteErr) {
         continue; // inaccessible or missing — the leak scan reports or skips it
       }
-      const rewritten = rewriteContent
-        .split('@~/.claude/gsd-core/').join('@~/.codex/gsd-core/')
-        .split('@$HOME/.claude/gsd-core/').join('@$HOME/.codex/gsd-core/');
+      const rewritten = rewriteContent.replace(
+        /@(~|\$HOME)\/\.(?:claude|codex)\/gsd-core\//g,
+        (match, home, offset, text) => {
+          // The config dir is the matched default payload or lies below it, and this include already names it.
+          // When it is that payload, only `gsd-core/gsd-core/` tells a rewritten include from a stale one.
+          const own = `@${customPrefix}` === match ? `${match}gsd-core/` : `@${customPrefix}`;
+          if (own.startsWith(match) && text.startsWith(own, offset)) return match;
+          return `@${customPrefix ?? `${home}/.codex/`}gsd-core/`;
+        },
+      );
       if (rewritten !== rewriteContent) {
         try {
           fs.writeFileSync(rewritePath, rewritten);
@@ -11129,14 +11658,8 @@ function rewriteInstalledIncludes({ rootDir, relPaths, runtime, isGlobal, instal
     }
   }
   if (isGlobal && (behaviors.defaultHomeIncludeRoot || behaviors.retargetsGsdCoreProsePath === true)) {
-    const includePrefix = runtimeArtifactConversion._computePathPrefix({
-      isGlobal: true,
-      isOpencode: false,
-      resolvedTarget: installRoot,
-      homeDir: os.homedir(),
-    });
     for (const relPath of textTargets) {
-      const retargetPath = path.join(rootDir, relPath);
+      const retargetPath = resolveManifestKeyDiskPath(rootDir, relPath, outOfRootRoots);
       let retargetContent;
       try {
         retargetContent = fs.readFileSync(retargetPath, 'utf8');
@@ -11372,32 +11895,16 @@ function saveLocalPatches(configDir, pristineCtx) {
   const patchScope = manifest.scope === 'local' ? 'local' : 'global';
   let skillsRedirect = null;
   if (patchRuntime) {
-    const skillsRoot = _resolveSkillsRootDir(patchRuntime, configDir, patchScope);
-    const resolvedConfig = path.resolve(configDir);
-    if (
-      skillsRoot &&
-      skillsRoot !== resolvedConfig &&
-      !skillsRoot.startsWith(resolvedConfig + path.sep)
-    ) {
-      const prefix = hostBehaviorsFor(patchRuntime).skillsManifestPrefix || 'skills/';
-      skillsRedirect = { root: skillsRoot, prefix };
-    }
+    let patchLayout = null;
+    try { patchLayout = resolveRuntimeArtifactLayout(patchRuntime, configDir, patchScope); } catch { /* skills stay under configDir */ }
+    skillsRedirect = installEngine.manifestSkillsRedirect(patchRuntime, patchLayout, configDir);
   }
 
   for (const [relPath, originalHash] of Object.entries(manifest.files || {})) {
-    const safeRef = resolveInstallRelativePath(configDir, relPath);
+    // #6331: the same key resolution surface apply uses to re-record hashes.
+    const safeRef = installEngine.resolveManifestKeyPath(configDir, relPath, skillsRedirect);
     if (!safeRef) continue;
-    const { relPath: safeRelPath, fullPath } = safeRef;
-    let installedPath = fullPath;
-    if (!fs.existsSync(installedPath) && skillsRedirect && safeRelPath.startsWith(skillsRedirect.prefix)) {
-      const altRef = resolveInstallRelativePath(
-        skillsRedirect.root,
-        safeRelPath.slice(skillsRedirect.prefix.length)
-      );
-      if (altRef && fs.existsSync(altRef.fullPath)) {
-        installedPath = altRef.fullPath;
-      }
-    }
+    const { relPath: safeRelPath, fullPath: installedPath } = safeRef;
     if (!fs.existsSync(installedPath)) continue;
     const currentHash = fileHash(installedPath);
     if (currentHash !== originalHash) {
@@ -11738,6 +12245,42 @@ function reportInstallerMigrationResult(result) {
   }
 }
 
+/**
+ * #6648: the directory holding Antigravity's native hooks.json. Global installs use the artifact home
+ * ~/.gemini/config (where the global skills and agents already go, the dir the host scans); local installs
+ * use the project's `.agents` config dir. The hook scripts and the adapter stay under `<configDir>/hooks`.
+ */
+function antigravityHooksJsonDir(isGlobal, targetDir) {
+  return isGlobal ? path.join(os.homedir(), '.gemini', 'config') : targetDir;
+}
+
+/**
+ * #6648: refuse, before anything is written, an Antigravity install whose settings.json or hooks.json cannot be
+ * written. A no-op for every other runtime. install() runs it for direct callers; installAllRuntimes runs it for every
+ * selected runtime before the first one installs. `targetDir` defaults to the one install() would resolve.
+ */
+function antigravityInstallPreflight(isGlobal, runtime, targetDir) {
+  const plan = resolveInstallPlan(runtime);
+  if (plan.hooksSurface !== 'antigravity-hooks-json') return;
+  const dir = targetDir || (isGlobal
+    ? getGlobalConfigDir(runtime, explicitConfigDir)
+    : path.join(process.cwd(), getDirName(runtime)));
+  assertAntigravitySettingsWritable(path.join(dir, 'settings.json'));
+  hooksSurface.antigravityHooksJsonInstallPreflight(antigravityHooksJsonDir(isGlobal, dir), dir, path.join(__dirname, '..'), {
+    platform: process.platform,
+    contextWarnings: runtimeSupportsContextWarnings(runtime),
+    portableHooks: hasPortableHooks,
+  });
+}
+
+/** The text of a clean refusal: its message, then any rollback that failed (an uncaught throw would have shown them). */
+function refusalMessage(error) {
+  return [
+    error.message,
+    ...(error.installerMigrationRollbackFailures || []).map((f) => `  Rollback failed for ${f.runtime}: ${f.error}`),
+  ].join('\n');
+}
+
 function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   // #2093: isKilo dropped — Kilo's agent/model-override handling below reads
   // hostBehaviorsFor(runtime).frontmatterDialect === 'kilo' instead of this flag.
@@ -11814,36 +12357,6 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   // id) additionally backs the settingsFileByScope routing below.
   const _installScopeId = isGlobal ? 'global' : 'local';
   const _installScope = _resolveScopeSafe(_installScopeId, runtime);
-
-  // Reusable helper to copy hooks/lib/ (git-cmd.js + gsd-graphify-rebuild.sh).
-  // Defined early so it is visible to both the main and Codex code paths.
-  // `allowlist` (when non-empty) restricts copying to the named top-level entries,
-  // keeping install scope aligned with GSD_HOOK_LIB_FILES (which uninstall/manifest manage).
-  const copyLibDir = (sDir, dDir, allowlist = []) => {
-    const allowed = allowlist.length > 0 ? new Set(allowlist) : null;
-    for (const entry of fs.readdirSync(sDir)) {
-      if (allowed && !allowed.has(entry)) continue;
-      const s = path.join(sDir, entry);
-      const d = path.join(dDir, entry);
-      let st;
-      try { st = fs.lstatSync(s); } catch (_) { continue; }
-      if (st.isSymbolicLink()) continue; // defense-in-depth
-      if (st.isDirectory()) {
-        fs.mkdirSync(d, { recursive: true });
-        copyLibDir(s, d);
-      } else if (entry.endsWith('.sh')) {
-        let content = fs.readFileSync(s, 'utf8');
-        content = content.replace(/\{\{GSD_VERSION\}\}/g, pkg.version);
-        fs.writeFileSync(d, content);
-        try { fs.chmodSync(d, 0o755); } catch (_) { /* Windows */ }
-      } else {
-        fs.copyFileSync(s, d);
-        if (entry.endsWith('.js')) {
-          try { fs.chmodSync(d, 0o755); } catch (_) { /* Windows */ }
-        }
-      }
-    }
-  };
 
   // Get the target directory based on runtime and install type.
   // Descriptor-driven (ADR-1239 / #2090): cline local installs write to the
@@ -11938,15 +12451,12 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   // is passed so an INSTALLED third-party capability (not just a first-party
   // one) is honored on every profile, `full` included (#2322 blocker 2).
   const _commandsDir = path.join(src, 'commands', 'gsd');
-  // #5503: the empty manifest only keeps core's SKILL set at the eight core skills (no
-  // `requires:` closure). The agents those skills spawn are still derived from the real
-  // manifest, so a core install can run /gsd-plan-phase and friends.
+  // #5503: resolveInstallProfile keeps core's SKILL set at the eight core skills (no
+  // `requires:` closure); the install plan resolves through the same function (#7472).
   const _fullSkillsManifest = loadSkillsManifest(_commandsDir);
-  const _skillsManifest = _isCoreProfileAlias ? new Map() : _fullSkillsManifest;
-  let _resolvedProfile = resolveProfile({
-    modes: [_activeProfileName],
-    manifest: _skillsManifest,
-    agentManifest: _fullSkillsManifest,
+  let _resolvedProfile = resolveInstallProfile({
+    profileName: _activeProfileName,
+    manifest: _fullSkillsManifest,
     registry: _installedCapabilityRegistry,
   });
   // Unified staging function: all profiles use stageSkillsForProfile with the
@@ -11967,7 +12477,7 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   const _codexPreConfigRollbackArmed = _codexAgentRolesEnabled();
   const persistActiveProfileMarker = () => {
     try {
-      writeActiveProfile(targetDir, _activeProfileName);
+      writeActiveProfile(path.dirname(planProfileMarker(targetDir).dest), _activeProfileName);
     } catch {
       // Non-fatal: marker persistence failure doesn't break the install.
     }
@@ -12016,6 +12526,14 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   if (plan.hooksSurface === 'windsurf-hooks-json') {
     hooksSurface.windsurfHooksJsonInstallPreflight(targetDir, src, { platform: process.platform });
   }
+  // #6648: the same refusals for Antigravity's native hooks.json, before this install writes anything.
+  antigravityInstallPreflight(isGlobal, runtime, targetDir);
+  // #5950: the same refusals for Cursor's hooks.json (a symlink without the opt-in, a dangling link).
+  if (plan.installSurface === 'cursor-hooks-json') {
+    hooksSurface.cursorHooksJsonInstallPreflight(targetDir, src, {
+      managedHookEvents: hostBehaviorsFor(runtime).managedHookEvents,
+    });
+  }
 
   if (plan.hooksSurface === 'kimi-hooks-toml') {
     const kimiConfigToml = path.join(resolveKimiHooksTomlDir({ runtime }), 'config.toml');
@@ -12025,6 +12543,15 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
     if (!current.includes(hooksSurface.KIMI_HOOKS_TOML_MARKER_BEGIN)) {
       hooksSurface.resolveKimiConfigDestination(kimiConfigToml);
     }
+  }
+
+  // #6747: an install root inside the default home's gsd-core/ cannot have its includes retargeted
+  // unambiguously. Refuse it before the first file of this install is written. The check creates
+  // no entry for a default install; only a root that matches the default payload apart from case
+  // makes it create (and remove) one probe file to learn whether the volume ignores case.
+  if (isGlobal) {
+    const rootRefusal = runtimeArtifactConversion.installRootInsideDefaultPayloadError(hostBehaviorsFor(runtime), pathPrefix, { homeDir });
+    if (rootRefusal) throw new Error(rootRefusal);
   }
 
   // #5946: the Copilot instructions destinations sit outside the install-root symlink
@@ -12037,22 +12564,6 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
     ].filter(isRefusedSymlinkedDest);
     if (linked.length > 0) {
       throw new Error(linked.map(symlinkedDestRefusal).join('\n'));
-    }
-  }
-
-  // #5716: when the profile registers no Codex agent roles, this install strips GSD content
-  // from config.toml and the validated rewrite after it always writes the file, so without
-  // GSD_ALLOW_SYMLINKED_DEST a symlinked config.toml is refused even when the strip has
-  // nothing to change. Refuse here, with the other destination preflights and before the
-  // install's first write (the orphan recovery below), so a refused run changes nothing
-  // instead of depending on the best-effort pre-config rollback, which leaves
-  // saveLocalPatches's gsd-local-patches/ backup behind. The roles follow the profile
-  // resolved from a committed Runtime Surface above. A dangling link is skipped, as the
-  // strip skips it.
-  if (hostBehaviorsFor(runtime).tomlConfigInstall) {
-    const codexConfigPath = path.join(targetDir, 'config.toml');
-    if (!_codexAgentRolesEnabled() && fs.existsSync(codexConfigPath)) {
-      assertCodexConfigLinkAllowed(codexConfigPath);
     }
   }
 
@@ -12625,6 +13136,8 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   // installRuntimeArtifacts then provisions the durable Runtime Surface corpus
   // exactly once into this final tree instead of having that corpus overwritten
   // by a later whole-tree copy and needing a second provisioning pass.
+  // #7472: the context every planned section of this install is listed for.
+  const planCtx = { runtime, scope: _installScopeId, configDir: targetDir, packageRoot: src };
   const skillSrc = path.join(src, 'gsd-core');
   const skillDest = path.join(targetDir, 'gsd-core');
   const _gsdArtifactsStagingRoot = _tryResolveUserArtifactStagingRoot(targetDir);
@@ -12651,25 +13164,25 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   // source. Guarded on source presence so a half-published package never writes a dangling
   // marker. Write failure is non-fatal (install proceeds; warn so /gsd-surface breakage is
   // diagnosable) — the same contract the late write had.
-  function _writeGsdSourceMarker(runtime, targetDir, src, isGlobal) {
-    if (hostBehaviorsFor(runtime).sourceMarkerFile && isGlobal) {
-      const gsdSourceCommands = path.join(src, 'commands', 'gsd');
-      if (fs.existsSync(gsdSourceCommands)) {
-        try {
-          // ADR-1239 Phase B write-confinement: the descriptor-sourced marker filename
-          // must resolve under targetDir (parity with the other descriptor-driven writes).
-          const _markerPath = assertDestWithinConfigHome(targetDir, hostBehaviorsFor(runtime).sourceMarkerFile);
-          if (hasExistingSymlinkBetween(path.resolve(targetDir), _markerPath, { allowOptInFollow: isSymlinkedDestOptIn() })) {
-            throw new Error(`compatibility marker "${_markerPath}" contains an untrusted symlink`);
-          }
-          fs.writeFileSync(_markerPath, gsdSourceCommands + '\n', 'utf8');
-        } catch (err) {
-          // Non-fatal: install proceeds. But on the Claude-global layout walk-up
-          // also fails (no commands/gsd source tree), so a silent write failure
-          // still leaves /gsd-surface broken at runtime — warn so it's diagnosable.
-          console.warn(`  ${yellow}!${reset} Could not write .gsd-source marker (${err.message}); /gsd-surface list/status may fail`);
-        }
+  function _writeGsdSourceMarker(runtime, targetDir, src) {
+    // #7472: the plan applies the descriptor, global-scope and source-presence conditions.
+    const [marker] = planSection('source-marker', planCtx);
+    if (!marker) return;
+    const gsdSourceCommands = path.join(src, 'commands', 'gsd');
+    try {
+      // ADR-1239 Phase B write-confinement: the descriptor-sourced marker filename
+      // must resolve under targetDir (parity with the other descriptor-driven writes).
+      // #7472: the plan's destination is what is checked and what is written.
+      const _markerPath = assertDestWithinConfigHome(targetDir, marker.dest);
+      if (hasExistingSymlinkBetween(path.resolve(targetDir), _markerPath, { allowOptInFollow: isSymlinkedDestOptIn() })) {
+        throw new Error(`compatibility marker "${_markerPath}" contains an untrusted symlink`);
       }
+      fs.writeFileSync(_markerPath, gsdSourceCommands + '\n', 'utf8');
+    } catch (err) {
+      // Non-fatal: install proceeds. But on the Claude-global layout walk-up
+      // also fails (no commands/gsd source tree), so a silent write failure
+      // still leaves /gsd-surface broken at runtime — warn so it's diagnosable.
+      console.warn(`  ${yellow}!${reset} Could not write .gsd-source marker (${err.message}); /gsd-surface list/status may fail`);
     }
   }
 
@@ -12683,7 +13196,16 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   // consumer (skills, commands, /gsd-surface, capability-state). Placed here (before the
   // _isSkillsRuntime branch) so it runs for every Claude-global install, matching the
   // original write's sourceMarkerFile && isGlobal guard exactly.
-  _writeGsdSourceMarker(runtime, targetDir, src, isGlobal);
+  _writeGsdSourceMarker(runtime, targetDir, src);
+
+  // Write ~/.gsd/defaults.json (resolve_model_ids + runtime) before any agent file.
+  // #7312: the stale-bake guard compares file times, so a defaults.json written after
+  // the agents made a fresh install warn about its own write.
+  // #2834: installCodexConfig reads it while it generates the agent TOMLs.
+  const takeBack = writeNonClaudeDefaults(runtime);
+  // installAllRuntimes owns the list of the runtimes that have not finished.
+  const unfinishedDefaults = options.unfinishedDefaults || [];
+  if (takeBack) unfinishedDefaults.push({ runtime, takeBack });
 
   if (_isSkillsRuntime) {
     // Layout-driven install for skills-based runtimes (full and minimal modes)
@@ -12775,7 +13297,7 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
 
     // Descriptor-driven (#2090): write DESCRIPTION.md for the gsd/ category after layout install
     if (hostBehaviorsFor(runtime).writeCategoryDescription) {
-      writeHermesCategoryDescription(path.join(targetDir, 'skills', 'gsd'));
+      writeHermesCategoryDescription(path.dirname(planHermesDescription(planCtx)[0].dest));
     }
 
     // Verify installed artifacts and report
@@ -12921,16 +13443,14 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
 
     // Write each command as gsd-<stem>.md (flat, hyphen-prefixed)
     let cmdCount = 0;
-    if (fs.existsSync(gsdSrc)) {
-      for (const entry of fs.readdirSync(gsdSrc, { withFileTypes: true })) {
-        if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-        const stem = entry.name.slice(0, -3);
-        let content = fs.readFileSync(path.join(gsdSrc, entry.name), 'utf8');
-        content = _applyRuntimeRewrites(content, runtime, pathPrefix, isGlobal, getCommitAttribution(runtime));
-        content = normalizeAgentBodyForRuntime(content, runtime, cmdNames);
-        fs.writeFileSync(path.join(commandsDir, `gsd-${stem}.md`), content);
-        cmdCount++;
-      }
+    const rewriteCommand = (source) => normalizeAgentBodyForRuntime(
+      _applyRuntimeRewrites(source, runtime, pathPrefix, isGlobal, getCommitAttribution(runtime)),
+      runtime,
+      cmdNames,
+    );
+    for (const planned of planFlatCommands(gsdSrc, commandsDir)) {
+      applyPlannedFiles([planned], { rootDir: targetDir, transforms: { command: rewriteCommand } });
+      cmdCount++;
     }
 
     if (cmdCount > 0) {
@@ -12988,7 +13508,7 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
         .map(e => ({ name: e.name, isDir: e.isDirectory(), owned: ownsSkillDir(e.name) }));
       // gsd-dev-preferences is user content even when an old manifest records
       // it, and nothing here restores it (#2973), so it is never removed.
-      const staleGsd = prefixed.filter(e => e.isDir && e.owned && !USER_OWNED_SKILL_DIRS.includes(e.name));
+      const staleGsd = prefixed.filter(e => e.isDir && e.owned && !isUserOwnedSkillDir(e.name));
       for (const e of staleGsd) {
         fs.rmSync(path.join(staleSkillsDir, e.name), { recursive: true });
       }
@@ -13044,20 +13564,13 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   //   gsd-core/bin/shared/*.json
   //
   // This source now lives under gsd-core/bin/shared in-repo.
-  const sharedPayloadFiles = [
-    'model-catalog.json',
-    'config-defaults.manifest.json',
-    'config-schema.manifest.json',
-    'runtime-aliases.manifest.json',
-  ];
-  for (const fileName of sharedPayloadFiles) {
-    const sharedSrc = path.join(src, 'gsd-core', 'bin', 'shared', fileName);
-    const sharedDest = path.join(skillDest, 'bin', 'shared', fileName);
+  const plannedManifests = planSection('shared-manifests', planCtx);
+  for (const fileName of SHARED_PAYLOAD_FILES) {
+    const planned = plannedManifests.find((f) => path.basename(f.dest) === fileName);
     const displayPath = `gsd-core/bin/shared/${fileName}`;
-    if (fs.existsSync(sharedSrc)) {
-      fs.mkdirSync(path.dirname(sharedDest), { recursive: true });
-      fs.copyFileSync(sharedSrc, sharedDest);
-      if (verifyFileInstalled(sharedDest, displayPath)) {
+    if (planned) {
+      applyPlannedFiles([planned], { rootDir: targetDir });
+      if (verifyFileInstalled(planned.dest, displayPath)) {
         console.log(`  ${green}✓${reset} Installed ${displayPath}`);
       } else {
         failures.push(displayPath);
@@ -13152,11 +13665,12 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   agentsSrc = _stageAgents(path.join(src, 'agents'));
 
   // Copy CHANGELOG.md
-  const changelogSrc = path.join(src, 'CHANGELOG.md');
-  const changelogDest = path.join(targetDir, 'gsd-core', 'CHANGELOG.md');
-  if (fs.existsSync(changelogSrc)) {
-    fs.copyFileSync(changelogSrc, changelogDest);
-    if (verifyFileInstalled(changelogDest, 'CHANGELOG.md')) {
+  const versionFiles = planSection('version-files', planCtx);
+  const plannedDest = (name) => versionFiles.find((f) => path.basename(f.dest) === name)?.dest;
+  const changelog = versionFiles.find((f) => f.mode === 'copy');
+  if (changelog) {
+    applyPlannedFiles([changelog], { rootDir: targetDir });
+    if (verifyFileInstalled(changelog.dest, 'CHANGELOG.md')) {
       console.log(`  ${green}✓${reset} Installed CHANGELOG.md`);
     } else {
       failures.push('CHANGELOG.md');
@@ -13164,7 +13678,7 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   }
 
   // Write VERSION file
-  const versionDest = path.join(targetDir, 'gsd-core', 'VERSION');
+  const versionDest = plannedDest('VERSION');
   fs.writeFileSync(versionDest, pkg.version);
   if (verifyFileInstalled(versionDest, 'VERSION')) {
     console.log(`  ${green}✓${reset} Wrote VERSION (${pkg.version})`);
@@ -13176,11 +13690,11 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   // <install>/gsd-core/.gsd-runtime. It gives resolveModelInternal a reliable
   // "which runtime owns THIS install" signal in a no-project session (config.runtime
   // is null and GSD_RUNTIME is not exported), so the shared ~/.gsd/defaults.json
-  // resolve_model_ids:"omit" policy (written below for non-alias runtimes only)
+  // resolve_model_ids:"omit" policy (written above for non-alias runtimes only)
   // applies ONLY when a non-alias runtime is actually resolving — a Claude session
   // reads its own marker and keeps its tier aliases instead of inheriting another
   // runtime's install-order-dependent "omit". See src/model-resolver.cts.
-  const runtimeMarkerDest = path.join(targetDir, 'gsd-core', '.gsd-runtime');
+  const runtimeMarkerDest = plannedDest('.gsd-runtime');
   fs.writeFileSync(runtimeMarkerDest, `${runtime}\n`);
   if (verifyFileInstalled(runtimeMarkerDest, '.gsd-runtime')) {
     console.log(`  ${green}✓${reset} Wrote runtime marker (.gsd-runtime: ${runtime})`);
@@ -13201,6 +13715,34 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   // Returns false when hooks/dist/ exists but failed to verify post-copy (a
   // genuine failure the caller should surface); true otherwise (including
   // when hooks/dist/ is absent from the package — nothing to verify).
+  const stampGsdVersion = (content) => content.replace(/\{\{GSD_VERSION\}\}/g, pkg.version);
+  // The content transforms the planned hook entries name.
+  const hookTransforms = {
+    'version-stamp': stampGsdVersion,
+    'hook-script': (source) => {
+      const configDirReplacement = getConfigDirFromHome(runtime, isGlobal);
+      // A function replacement: `$&` in a config-dir name is not a replacement pattern.
+      let content = source.replace(/'\.claude'/g, () => configDirReplacement);
+      content = content.replace(/\/\.claude\//g, `/${getDirName(runtime)}/`);
+      content = content.replace(/\.claude\//g, `${getDirName(runtime)}/`);
+      // Descriptor-driven (ADR-1239 / #2092): folded from separate
+      // `isQwen` / hermes-hardcoded branches into a single read of
+      // runtime.hostBehaviors.brandingRewrites. This site only
+      // rewrites the two brand-name keys (no `.claude/` here — the
+      // config-dir replace above already handled path fragments).
+      const _b2 = hostBehaviorsFor(runtime).brandingRewrites;
+      if (_b2) {
+        content = content.replace(/CLAUDE\.md/g, _b2['CLAUDE.md']);
+        content = content.replace(/\bClaude Code\b/g, _b2['Claude Code']);
+      }
+      // #376: rewrite gsd: → gsd- for hyphen-namespace runtimes
+      if (shouldNormalizeHyphenNamespaceInAgentBody(runtime)) {
+        content = content.replace(/gsd:(?!\s)/gi, 'gsd-');
+      }
+      return stampGsdVersion(content);
+    },
+  };
+
   function installSharedHooksBundle(destRootDir) {
     // destRootDir already exists for the generic call site (targetDir — created
     // earlier in install() by the skills/agents writes above). It does NOT yet
@@ -13233,67 +13775,13 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
       fs.mkdirSync(hooksDest, { recursive: true });
       const hookEntries = fs.readdirSync(hooksSrc);
       if (hookEntries.some((e) => fs.statSync(path.join(hooksSrc, e)).isFile())) stagedHooks = true;
-      const configDirReplacement = getConfigDirFromHome(runtime, isGlobal);
-      for (const entry of hookEntries) {
-        const srcFile = path.join(hooksSrc, entry);
-        if (fs.statSync(srcFile).isFile()) {
-          const destFile = path.join(hooksDest, entry);
-          if (entry.endsWith('.js') || entry.endsWith('.cjs')) {
-            let content = fs.readFileSync(srcFile, 'utf8');
-            content = content.replace(/'\.claude'/g, configDirReplacement);
-            content = content.replace(/\/\.claude\//g, `/${getDirName(runtime)}/`);
-            content = content.replace(/\.claude\//g, `${getDirName(runtime)}/`);
-            // Descriptor-driven (ADR-1239 / #2092): folded from separate
-            // `isQwen` / hermes-hardcoded branches into a single read of
-            // runtime.hostBehaviors.brandingRewrites. This site only
-            // rewrites the two brand-name keys (no `.claude/` here — the
-            // config-dir replace above already handled path fragments).
-            const _b2 = hostBehaviorsFor(runtime).brandingRewrites;
-            if (_b2) {
-              content = content.replace(/CLAUDE\.md/g, _b2['CLAUDE.md']);
-              content = content.replace(/\bClaude Code\b/g, _b2['Claude Code']);
-            }
-            // #376: rewrite gsd: → gsd- for hyphen-namespace runtimes
-            if (shouldNormalizeHyphenNamespaceInAgentBody(runtime)) {
-              content = content.replace(/gsd:/gi, 'gsd-');
-            }
-            content = content.replace(/\{\{GSD_VERSION\}\}/g, pkg.version);
-            fs.writeFileSync(destFile, content);
-            try { fs.chmodSync(destFile, 0o755); } catch (e) { /* Windows */ }
-          } else {
-            // non-.js: .sh hooks need {{GSD_VERSION}} stamped; others are copied as-is
-            if (entry.endsWith('.sh')) {
-              let content = fs.readFileSync(srcFile, 'utf8');
-              content = content.replace(/\{\{GSD_VERSION\}\}/g, pkg.version);
-              fs.writeFileSync(destFile, content);
-              try { fs.chmodSync(destFile, 0o755); } catch (e) { /* Windows doesn't support chmod */ }
-            } else {
-              fs.copyFileSync(srcFile, destFile);
-            }
-          }
-        } else if (fs.statSync(srcFile).isDirectory()) {
-          // #3579: recurse one level into hook subdirs (lib/ etc.). The
-          // graphify auto-update hook's rebuild helper lives at
-          // hooks/dist/lib/gsd-graphify-rebuild.sh and must land at the
-          // mirrored target path so the hook's REBUILD_SCRIPT lookup resolves.
-          const subDest = path.join(hooksDest, entry);
-          fs.mkdirSync(subDest, { recursive: true });
-          const subEntries = fs.readdirSync(srcFile);
-          for (const subEntry of subEntries) {
-            const subSrcFile = path.join(srcFile, subEntry);
-            if (!fs.statSync(subSrcFile).isFile()) continue;
-            const subDestFile = path.join(subDest, subEntry);
-            if (subEntry.endsWith('.sh')) {
-              let content = fs.readFileSync(subSrcFile, 'utf8');
-              content = content.replace(/\{\{GSD_VERSION\}\}/g, pkg.version);
-              fs.writeFileSync(subDestFile, content);
-              try { fs.chmodSync(subDestFile, 0o755); } catch (e) { /* Windows */ }
-            } else {
-              fs.copyFileSync(subSrcFile, subDestFile);
-            }
-          }
-        }
-      }
+      // #7472: the plan lists the bundle. #3579: it recurses one level into hook subdirs
+      // (lib/ etc.), where the graphify auto-update hook's rebuild helper lives.
+      const bundle = planHooksBundle(destRootDir, planCtx);
+      for (const dir of bundle.dirs) fs.mkdirSync(dir, { recursive: true });
+      // No symlink check: today an untrusted symlinked hooks/ is written through
+      // (a known gap, #7472); only the lexical confinement of each entry applies.
+      applyPlannedFiles(bundle.files, { rootDir: destRootDir, transforms: hookTransforms });
       if (verifyInstalled(hooksDest, 'hooks')) {
         console.log(`  ${green}✓${reset} Installed ${sharedHooksDirName} (bundled)`);
         // Warn if expected community .sh hooks are missing (non-fatal)
@@ -13326,7 +13814,10 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
     if (fs.existsSync(hooksLibSrc)) {
       const hooksLibDest = path.join(destRootDir, sharedHooksDirName, 'lib');
       fs.mkdirSync(hooksLibDest, { recursive: true });
-      copyLibDir(hooksLibSrc, hooksLibDest, GSD_HOOK_LIB_FILES);
+      const lib = planHooksLib(destRootDir, planCtx);
+      for (const dir of lib.dirs) fs.mkdirSync(dir, { recursive: true });
+      // No symlink check: today an untrusted symlinked hooks/ is written through (#7472).
+      applyPlannedFiles(lib.files, { rootDir: destRootDir, transforms: hookTransforms });
       if (GSD_HOOK_LIB_FILES.some((f) => fs.existsSync(path.join(hooksLibDest, f)))) stagedHooks = true;
       console.log(`  ${green}✓${reset} Installed ${sharedHooksDirName}/lib/ helpers (git-cmd, graphify-rebuild, ...)`);
     }
@@ -13349,7 +13840,7 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
     // populate as CommonJS claims an ownership the install did not earn — the
     // two flags answer different questions ("did we intend to fill it" vs "is
     // it actually filled"), and the marker needs both.
-    const hooksMarkerDir = path.join(destRootDir, sharedHooksDirName);
+    const hooksMarkerDir = path.dirname(planCommonJsMarker(destRootDir, planCtx).dest);
     if (stagedHooks && hooksOk) {
       switch (ensureCommonJsMarker(hooksMarkerDir)) {
         case 'written':
@@ -13430,6 +13921,9 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   //
   // All runtimes that use the update workflow need this, so we copy unconditionally
   // (same scope as gsd-core/ itself — every runtime that installs workflows gets it).
+  // #7472: the plan lists the script files. No symlink check on these copies: today an
+  // untrusted symlinked scripts/ is written through (a known gap, #7472).
+  const plannedScripts = planScripts(planCtx);
   const changesetSrc = path.join(src, 'scripts', 'changeset');
   const scriptsLibSrc = path.join(src, 'scripts', 'lib');
   if (!fs.existsSync(changesetSrc)) {
@@ -13442,23 +13936,13 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
     fs.mkdirSync(changesetDest, { recursive: true });
     fs.mkdirSync(scriptsLibDest, { recursive: true });
     // Copy scripts/changeset/ — all .cjs and .md files
-    for (const entry of fs.readdirSync(changesetSrc)) {
-      const srcFile = path.join(changesetSrc, entry);
-      if (fs.statSync(srcFile).isFile()) {
-        fs.copyFileSync(srcFile, path.join(changesetDest, entry));
-      }
-    }
+    applyPlannedFiles(plannedScripts.changeset, { rootDir: targetDir });
     // Copy scripts/lib/ — cli-exit.cjs (required by cli.cjs) and any future lib helpers.
     // Hard-fail if missing: without cli-exit.cjs the installed CLI throws MODULE_NOT_FOUND.
     if (!fs.existsSync(scriptsLibSrc)) {
       failures.push('scripts/lib/ (source missing from package — reinstall from npm)');
     } else {
-      for (const entry of fs.readdirSync(scriptsLibSrc)) {
-        const srcFile = path.join(scriptsLibSrc, entry);
-        if (fs.statSync(srcFile).isFile()) {
-          fs.copyFileSync(srcFile, path.join(scriptsLibDest, entry));
-        }
-      }
+      applyPlannedFiles(plannedScripts.lib, { rootDir: targetDir });
       // Verify the critical dep cli-exit.cjs landed
       if (!verifyFileInstalled(path.join(scriptsLibDest, 'cli-exit.cjs'), 'scripts/lib/cli-exit.cjs')) {
         failures.push('scripts/lib/cli-exit.cjs');
@@ -13483,7 +13967,7 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
     if (!fs.existsSync(fixSlashSrc)) {
       failures.push('scripts/fix-slash-commands.cjs (source missing from package — reinstall from npm)');
     } else {
-      fs.copyFileSync(fixSlashSrc, fixSlashDest);
+      applyPlannedFiles(plannedScripts.fixSlash, { rootDir: targetDir });
       if (!verifyFileInstalled(fixSlashDest, 'scripts/fix-slash-commands.cjs')) {
         failures.push('scripts/fix-slash-commands.cjs');
       }
@@ -13507,7 +13991,7 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
       if (!fs.existsSync(genSrc)) {
         failures.push(`scripts/${gen} (source missing from package — reinstall from npm)`);
       } else {
-        fs.copyFileSync(genSrc, genDest);
+        applyPlannedFiles(plannedScripts.generators.filter((f) => f.source === genSrc), { rootDir: targetDir });
         if (!verifyFileInstalled(genDest, `scripts/${gen}`)) {
           failures.push(`scripts/${gen}`);
         }
@@ -13547,6 +14031,7 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
 
   if (failures.length > 0) {
     console.error(`\n  ${yellow}Installation incomplete!${reset} Failed: ${failures.join(', ')}`);
+    takeBackUnfinishedDefaults(unfinishedDefaults); // #7312: no catch runs after exit
     process.exit(1);
   }
 
@@ -13607,7 +14092,8 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
       // (wrong copy on dual-runtime machines at divergent versions, nothing at
       // all on codex-only ones; #570 cause 2 residue). Every target ships in
       // the codex install, so rewriting the `@~/` include form to the codex
-      // root is mechanical and correct. This runs after all .md emitters
+      // root is mechanical and correct. With `--config-dir` or CODEX_HOME that
+      // root is the config dir in use (#6903). This runs after all .md emitters
       // (several bypass the per-runtime converters — that is how the leak
       // survived the per-emitter fixes; the agent .tomls are generated later
       // and prefix themselves), and before the scan below, which stays as the
@@ -13616,13 +14102,14 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
       // are deliberately untouched, as is CHANGELOG.md.
       // #5954: the first writeManifest above hashed these files BEFORE the two rewrites below changed
       // them, so any rewrite makes that manifest stale; it is re-hashed once both have run.
+      // #7472: these rewrite files the install plan already lists; they are not planned twice.
       const _includesRewritten = rewriteInstalledIncludes({
         rootDir: targetDir, relPaths: manifestFiles, runtime, isGlobal, installRoot: targetDir,
       });
       if (_includesRewritten) {
         writeManifest(targetDir, runtime, { mode: _effectiveInstallMode, scope: _installScopeId });
       }
-      leakedPaths.push(...collectInstalledClaudeLeaks({ targetDir, manifestFiles, runtime }));
+      leakedPaths.push(...collectInstalledClaudeLeaks({ targetDir, manifestFiles, runtime, isGlobal }));
     }
     if (leakedPaths.length > 0) {
       const totalLeaks = leakedPaths.reduce((sum, l) => sum + l.count, 0);
@@ -13845,10 +14332,6 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
 
     let agentCount = 0;
     if (_codexAgentRolesEnabled()) {
-      // #2834: write ~/.gsd/defaults.json (resolve_model_ids + runtime) BEFORE generating
-      // agent TOMLs — installCodexConfig reads defaults.json at generation time, so on a
-      // clean first install the runtime-aware model resolver must already know the runtime.
-      writeNonClaudeDefaults(runtime);
       try {
         // Generate Codex config.toml and per-agent .toml files.
         agentCount = installCodexConfig(targetDir, agentsSrc, plan.sandboxTier);
@@ -13898,83 +14381,27 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
       const codexHooksDest = path.join(targetDir, 'hooks');
       fs.mkdirSync(codexHooksDest, { recursive: true });
       const configDirReplacement = getConfigDirFromHome(runtime, isGlobal);
-      // #2544: track whether anything was actually staged. hooks/dist existing
-      // is not the same as an allowlisted file landing in it — see the marker
-      // gate below.
-      let codexStagedHooks = false;
-      // The entries THIS invocation actually staged. Seeding the lib scan from
-      // `existsSync` over the destination instead would also pick up a file
-      // left by a PREVIOUS install whose source is no longer staged — e.g. a
-      // name dropped from the allowlist — and derive helpers for a hook that is
-      // no longer shipped (review of #4087).
-      const codexStagedEntries = [];
-      for (const entry of fs.readdirSync(codexHooksSrc)) {
-        if (!CODEX_HOOKS_TO_COPY.includes(entry)) continue;
-        const srcFile = path.join(codexHooksSrc, entry);
-        if (!fs.statSync(srcFile).isFile()) continue;
-        const destFile = path.join(codexHooksDest, entry);
-        if (entry.endsWith('.js')) {
-          let content = fs.readFileSync(srcFile, 'utf8');
-          content = content.replace(/'\.claude'/g, configDirReplacement);
-          content = content.replace(/\/\.claude\//g, `/${getDirName(runtime)}/`);
-          content = content.replace(/\.claude\//g, `${getDirName(runtime)}/`);
-          content = content.replace(/\{\{GSD_VERSION\}\}/g, pkg.version);
-          fs.writeFileSync(destFile, content);
-          try { fs.chmodSync(destFile, 0o755); } catch (e) { /* Windows */ }
-        } else if (entry.endsWith('.sh')) {
-          // #2136: any .sh hook reaching this loop must have {{GSD_VERSION}}
-          // stamped so installed scripts carry a concrete version header and
-          // stale-hook detection keeps working across upgrades. The current
-          // CODEX_HOOKS_TO_COPY allowlist excludes .sh files, so this branch
-          // is defensive — it preserves the invariant if the allowlist is
-          // extended later (e.g. to ship gsd-graphify-update.sh for Codex).
-          let content = fs.readFileSync(srcFile, 'utf8');
-          content = content.replace(/\{\{GSD_VERSION\}\}/g, pkg.version);
-          fs.writeFileSync(destFile, content);
-          try { fs.chmodSync(destFile, 0o755); } catch (e) { /* Windows */ }
-        } else {
-          // #2695: raw byte-for-byte copy for allowlisted artifacts that carry
-          // no {{GSD_VERSION}} placeholder and no runtime path token (e.g.
-          // managed-hooks-registry.cjs, whose only `.claude` mention is inside a
-          // doc comment). Version/path transforms would be a no-op at best and a
-          // surprise at worst; the issue requires the registry copied verbatim.
-          fs.copyFileSync(srcFile, destFile);
-          try { fs.chmodSync(destFile, 0o755); } catch (e) { /* Windows */ }
-        }
-        codexStagedHooks = true;
-        codexStagedEntries.push(entry);
-      }
-      // Stage the hooks/lib/ helpers the staged scripts require, transitively
-      // (#4087, #4098). Shares writeCursorHooksJson's walker rather than a
-      // second copy: both reduced bundles hand-pick SCRIPTS, and the identical
-      // MODULE_NOT_FOUND was already fixed once for Cursor in 704859e9c. A flat
-      // list of today's three helpers would re-break the next time a
-      // Codex-bundled hook grows a lib dependency, which is exactly how this
-      // regressed. Gated on codexStagedHooks for the same reason the CommonJS
-      // marker below is: hooks/ is shared space, and staging nothing must not
-      // leave a GSD-owned lib/ behind in a directory GSD created but did not
-      // fill (#2544). Seeded from the copies staged by THIS invocation, so the
-      // scan sees the same bytes Node will load and never derives helpers for a
-      // hook left behind by an earlier install.
-      let codexStagedLibs = [];
-      if (codexStagedHooks) {
-        codexStagedLibs = hooksSurface.stageTransitiveHookLibs({
-          seedSources: codexStagedEntries
-            .map((entry) => fs.readFileSync(path.join(codexHooksDest, entry), 'utf8')),
-          srcLibDir: path.join(codexHooksSrc, 'lib'),
-          destLibDir: path.join(codexHooksDest, 'lib'),
-          runtimeLabel: 'Codex',
-          // Same substitutions the .js branch above applies to hook scripts, so
-          // a helper that ever gains a runtime path or version token is
-          // rewritten identically instead of shipping a Claude-shaped path.
-          // No-ops on today's helpers, which carry neither.
-          transform: (content) => content
-            .replace(/'\.claude'/g, configDirReplacement)
-            .replace(/\/\.claude\//g, `/${getDirName(runtime)}/`)
-            .replace(/\.claude\//g, `${getDirName(runtime)}/`)
-            .replace(/\{\{GSD_VERSION\}\}/g, pkg.version),
-        });
-      }
+      // #7472: the plan lists the allowlisted scripts and, transitively, the hooks/lib/ helpers
+      // they require (#4087, #4098). The helpers come from the scripts THIS install stages, never
+      // from a file an earlier install left behind.
+      const codexHooks = planCodexHooks({ runtime, scope: _installScopeId, configDir: targetDir, packageRoot: src });
+      const codexHookTransform = (content) => content
+        .replace(/'\.claude'/g, () => configDirReplacement)
+        .replace(/\/\.claude\//g, `/${getDirName(runtime)}/`)
+        .replace(/\.claude\//g, `${getDirName(runtime)}/`)
+        .replace(/\{\{GSD_VERSION\}\}/g, pkg.version);
+      // #2136: a .sh hook gets its version header stamped. An entry with no transform
+      // (managed-hooks-registry.cjs) is copied byte for byte (#2695).
+      applyPlannedFiles([...codexHooks.scripts, ...codexHooks.libs], {
+        rootDir: targetDir,
+        transforms: {
+          'hook-script': codexHookTransform,
+          'version-stamp': (content) => content.replace(/\{\{GSD_VERSION\}\}/g, pkg.version),
+        },
+      });
+      // #2544: hooks/dist existing is not the same as an allowlisted file landing in it.
+      const codexStagedHooks = codexHooks.scripts.length > 0;
+      const codexStagedLibs = codexHooks.libs.map((file) => path.basename(file.dest));
       console.log(`  ${green}✓${reset} Installed hooks (Codex)`);
       if (codexStagedLibs.length > 0) {
         console.log(`  ${green}✓${reset} Installed hooks/lib/ helpers (${codexStagedLibs.join(', ')})`);
@@ -14165,18 +14592,17 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   if (plan.installSurface === 'copilot-instructions') {
     // Generate copilot-instructions.md
     const templatePath = path.join(targetDir, 'gsd-core', 'templates', 'copilot-instructions.md');
-    const instructionsPath = path.join(targetDir, 'copilot-instructions.md');
+    const copilotPlan = copilotEntries(targetDir, isGlobal ? undefined : process.cwd());
     if (fs.existsSync(templatePath)) {
       const template = fs.readFileSync(templatePath, 'utf8');
-      mergeCopilotInstructions(instructionsPath, template);
+      mergeCopilotInstructions(copilotPlan.instructions.dest, template);
       console.log(`  ${green}✓${reset} Generated copilot-instructions.md`);
       // #786: also emit AGENTS.md, which Copilot CLI reads as primary
       // instructions from the repository root. AGENTS.md is a repo-root concept
       // (no documented user-scope home), so emit it only for local installs;
       // global scope is already covered by ~/.copilot/copilot-instructions.md.
-      if (!isGlobal) {
-        const agentsMdPath = path.join(process.cwd(), 'AGENTS.md');
-        mergeCopilotInstructions(agentsMdPath, template);
+      if (copilotPlan.agentsMd) {
+        mergeCopilotInstructions(copilotPlan.agentsMd.dest, template);
         console.log(`  ${green}✓${reset} Generated AGENTS.md`);
       }
     }
@@ -14406,11 +14832,14 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
     const sharedSettingsPath = path.join(targetDir, 'settings.json');
     const sharedRaw = readSettings(sharedSettingsPath);
     if (sharedRaw && typeof sharedRaw === 'object') {
-      const hasGsdHooks = sharedRaw.hooks && Object.values(sharedRaw.hooks).some(
+      const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+      // #7329: retired hooks go first; the move below does not know their names.
+      const sharedBefore = JSON.stringify(sharedRaw);
+      cleanupOrphanedHooks(sharedRaw, { shared: true });
+      const cleanedShared = JSON.stringify(sharedRaw) !== sharedBefore;
+      const hasGsdHooks = isPlainObject(sharedRaw.hooks) && Object.values(sharedRaw.hooks).some(
         entries => Array.isArray(entries) && entries.some(
-          entry => entry && entry.hooks && Array.isArray(entry.hooks) && entry.hooks.some(
-            h => h && typeof h.command === 'string' && isManagedHookCommand(h.command, { surface: 'settings-json' })
-          )
+          entry => entry && entry.hooks && Array.isArray(entry.hooks) && entry.hooks.some(isSharedGsdHook)
         )
       );
       const hasGsdStatusline = sharedRaw.statusLine && sharedRaw.statusLine.command &&
@@ -14423,9 +14852,14 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
       // relocating them. Leaving both files untouched lets the migration retry
       // once the user repairs the local file.
       const localRaw = needsMigration ? readSettings(settingsPath) : null;
-      if (needsMigration && localRaw === null) {
+      // #7329: hooks added to a local `hooks` value that is not an object would be lost.
+      const badLocalHooks = hasGsdHooks && localRaw && settingsShapeError(localRaw) === null ? hooksShapeError(localRaw) : null;
+      // #7517: a local file that holds no object cannot take the entries either.
+      const badLocalFile = localRaw !== null && needsMigration && settingsShapeError(localRaw) !== null;
+      if (needsMigration && (localRaw === null || badLocalFile || badLocalHooks)) {
         console.log('  ' + yellow + 'i' + reset + '  Skipping #338 migration — ' + settingsFileName +
-          ' could not be parsed. Your existing settings are preserved.');
+          (badLocalHooks ? ` has a ${badLocalHooks}.` : badLocalFile ? ' does not hold a JSON object.' : ' could not be parsed.') +
+          ' Your existing settings are preserved.');
       } else if (needsMigration) {
         // Merge GSD entries into settings.local.json
         if (hasGsdStatusline && !localRaw.statusLine) {
@@ -14433,59 +14867,76 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
         }
         if (hasGsdHooks) {
           if (!localRaw.hooks) localRaw.hooks = {};
-          for (const [eventName, entries] of Object.entries(sharedRaw.hooks || {})) {
-            if (!Array.isArray(entries)) continue;
-            const gsdEntries = entries.filter(
-              entry => entry && entry.hooks && Array.isArray(entry.hooks) && entry.hooks.some(
-                h => h && typeof h.command === 'string' && isManagedHookCommand(h.command, { surface: 'settings-json' })
-              )
-            );
-            if (gsdEntries.length > 0) {
-              if (!localRaw.hooks[eventName]) localRaw.hooks[eventName] = [];
-              // Only merge entries not already present in local
-              for (const entry of gsdEntries) {
-                const alreadyPresent = localRaw.hooks[eventName].some(
-                  le => le && le.hooks && Array.isArray(le.hooks) && le.hooks.some(
-                    lh => lh && entry.hooks.some(eh => eh && eh.command === lh.command)
-                  )
-                );
-                if (!alreadyPresent) localRaw.hooks[eventName].push(entry);
-              }
-            }
+          // #7329: both sides are compared as this install writes local hooks, or a bare shared command that comes
+          // back (a checkout) is added again each time. The shared file is only pruned: the copy is what is rewritten.
+          const runner = buildNodeRunnerChainToken();
+          const bashRunner = resolveBashRunner({ platform: process.platform });
+          const localPrefix = projectLocalHookPrefix({ runtime, dirName, hookPathStyle: hostBehaviorsFor(runtime).hookPathStyle });
+          const shellCommands = Object.fromEntries(hooksSurface.SETTINGS_JSON_HOOK_ROWS
+            .filter(row => row.command.build === 'sh')
+            .map(({ file }) => [file, buildLocalShellHookCommand({
+              localPrefix, hookFile: file, bashRunner, runtime, platform: process.platform,
+            })]));
+          const rewriteAsInstalled = (hooks) => {
+            const opts = { platform: process.platform, runtime };
+            const rewritten = Boolean(runner) && rewriteLegacyManagedNodeHookCommands({ hooks }, runner, opts);
+            hooksSurface.reconcileManagedShellHookCommands({ hooks }, shellCommands, opts);
+            hooksSurface.projectPowerShellHookShell({ hooks });
+            return rewritten;
+          };
+          // A JSON copy: structuredClone overflows the stack on a shallower value than JSON can read and write.
+          const sharedAsInstalled = JSON.parse(JSON.stringify(sharedRaw.hooks));
+          rewriteAsInstalled(sharedAsInstalled);
+          const localNonLists = nonListHookEvents(localRaw.hooks);
+          if (rewriteAsInstalled(localRaw.hooks)) {
+            console.log(`  ${green}✓${reset} Rewrote legacy managed-hook commands to the runtime-resolving node runner (#2979/#3662)`);
           }
+          mergeSharedGsdHooks(sharedAsInstalled, localRaw.hooks);
+          reportReplacedHookEvents(localNonLists, localRaw.hooks, settingsFileName);
         }
+        // #5037: read-only preflight of both destinations, so a refused symlink fires before either file is written.
+        resolveSettingsWriteTarget(sharedSettingsPath);
+        resolveSettingsWriteTarget(settingsPath);
         fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
         writeSettings(settingsPath, localRaw);
 
-        // Remove GSD entries from shared settings.json
+        // Remove GSD's commands and statusLine from shared settings.json
         if (hasGsdStatusline) {
           delete sharedRaw.statusLine;
         }
         if (hasGsdHooks) {
-          for (const [eventName, entries] of Object.entries(sharedRaw.hooks || {})) {
-            if (!Array.isArray(entries)) continue;
-            sharedRaw.hooks[eventName] = entries.filter(
-              entry => !(entry && entry.hooks && Array.isArray(entry.hooks) && entry.hooks.some(
-                h => h && typeof h.command === 'string' && isManagedHookCommand(h.command, { surface: 'settings-json' })
-              ))
-            );
-            if (sharedRaw.hooks[eventName].length === 0) {
-              delete sharedRaw.hooks[eventName];
-            }
-          }
-          if (sharedRaw.hooks && Object.keys(sharedRaw.hooks).length === 0) {
-            delete sharedRaw.hooks;
-          }
+          pruneManagedSettingsHooks(sharedRaw, isSharedGsdHook);
         }
         writeSettings(sharedSettingsPath, sharedRaw);
+        if (cleanedShared) console.log(`  ${green}✓${reset} Removed orphaned hook registrations`);
         console.log(`  ${green}✓${reset} Migrated GSD hook entries from settings.json to settings.local.json (#338)`);
+      } else if (cleanedShared) {
+        // Cleaning is the only work here, so a refused symlink does not stop the install.
+        try {
+          writeSettings(sharedSettingsPath, sharedRaw);
+          console.log(`  ${green}✓${reset} Removed orphaned hook registrations`);
+        } catch (err) {
+          if (!Object.values(SETTINGS_SYMLINK_REFUSAL).includes(err.code)) throw err;
+          console.warn(`  ${yellow}⚠${reset}  Retired hooks stay in settings.json: ${err.message}`);
+        }
       }
     }
   }
 
   const rawSettings = readSettings(settingsPath);
-  if (rawSettings === null) {
-    console.log('  ' + yellow + 'i' + reset + '  Skipping settings.local.json configuration — file could not be parsed (comments or malformed JSON). Your existing settings are preserved.');
+  // #7517: a file that holds no JSON object cannot take GSD's entries either. `null` reads as empty (readSettings).
+  let shapeError = rawSettings === null ? null : settingsShapeError(rawSettings);
+  // #7517: nor can one whose `hooks` cannot take an entry.
+  const badHooks = rawSettings === null || shapeError !== null ? null : hooksShapeError(rawSettings);
+  if (badHooks !== null) shapeError = `it has a ${badHooks}`;
+  if (rawSettings === null || shapeError !== null) {
+    let repair = 'make it a JSON object, or remove it';
+    if (rawSettings === null) repair = 'repair the file';
+    else if (badHooks !== null) repair = 'make `hooks` an object, or remove it';
+    console.log(`  ${yellow}i${reset}  Skipping ${settingsFileName} configuration — ` +
+      `${shapeError ?? 'file could not be parsed (comments or malformed JSON)'}. ` +
+      `GSD's hooks, the write and secret-read guards included, are not registered: ${repair}, and install again. ` +
+      'Your existing settings are preserved.');
     persistActiveProfileMarker();
     // Callers index this result by `runtime` (installAllRuntimes' statusline
     // lookup), so every early exit must return the full shape — a bare return
@@ -14495,7 +14946,14 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
     // field there silently skips this runtime's rollback on a finalize-stage failure.
     return { settingsPath: null, settings: null, statuslineCommand: null, updateBannerCommand: null, runtime, configDir: targetDir, configuredEntrypoints: [], rollbackInstallerMigrations };
   }
+  // #7517: looked at before anything changes `hooks`, to say afterwards what was replaced.
+  const foundNonLists = nonListHookEvents(rawSettings.hooks);
   const settings = validateHookFields(cleanupOrphanedHooks(rawSettings));
+  // #6648: an earlier version registered Antigravity's managed hooks under settings.json `hooks`, a key Antigravity
+  // never loads. They live in hooks.json now, so the dead entries go; user entries and every other key stay.
+  if (plan.hooksSurface === 'antigravity-hooks-json' && pruneManagedSettingsHooks(settings)) {
+    console.log(`  ${green}✓${reset} Removed the retired GSD hooks from ${settingsFileName} (Antigravity never loaded them; they are in hooks.json now) (#6648)`);
+  }
   // #3002 CR / #3662: rewrite legacy `node .../gsd-*.js` command strings (pre-
   // #2979 installs) AND entries baked with another environment's absolute node
   // path onto the runtime-resolving runner. Without this, existing managed
@@ -14637,15 +15095,37 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
     localCmd,
     localShellCmd,
   });
+  reportReplacedHookEvents(foundNonLists, settings.hooks, settingsFileName);
   if (!contextWarnings) {
     console.log(`  ${dim}↳${reset} ${getRuntimeLabel(runtime)}: agent-facing context warnings are unsupported (no statusline writes the context metrics the monitor reads), so the context monitor hook is not registered`);
+  }
+
+  // #6648: Antigravity never loads settings.json hooks; its managed hooks go to the native hooks.json through the
+  // protocol adapter (the scripts and the adapter are already staged under <configDir>/hooks by the shared bundle).
+  if (plan.hooksSurface === 'antigravity-hooks-json') {
+    const antigravityResult = hooksSurface.writeAntigravityHooksJson(antigravityHooksJsonDir(isGlobal, targetDir), targetDir, src, {
+      platform: process.platform,
+      contextWarnings,
+      portableHooks: hasPortableHooks,
+    });
+    configuredEntrypoints.push(...antigravityResult.configuredEntrypoints);
+    console.log(antigravityResult.changed
+      ? `  ${green}✓${reset} Configured ${antigravityResult.registered.length} Antigravity hook(s) in ${antigravityResult.hooksJsonPath}`
+      : `  ${green}✓${reset} Antigravity hooks already up to date in ${antigravityResult.hooksJsonPath}`);
+    for (const skipped of antigravityResult.skipped) {
+      console.warn(`  ${yellow}⚠${reset}  Skipped Antigravity hook ${skipped.file} — ${skipped.reason}`);
+    }
+    for (const key of antigravityResult.foreign) {
+      console.warn(`  ${yellow}⚠${reset}  Kept your existing "${key}" hook in ${antigravityResult.hooksJsonPath}; the GSD hook of that name was not written`);
+    }
   }
 
   // Compute the update-banner hook command alongside the others so
   // installAllRuntimes can register it at finalize time when the user opts
   // in (#2795). Computed here (not in finishInstall) so the same buildHookCommand
   // / localCmd resolution logic is shared with the other JS hooks.
-  const updateBannerCommand = hostBehaviorsFor(runtime).skipUpdateBannerCommand
+  // #6648: the banner registers into settings.json hooks, a key Antigravity never loads, so it is not offered there.
+  const updateBannerCommand = (hostBehaviorsFor(runtime).skipUpdateBannerCommand || plan.hooksSurface === 'antigravity-hooks-json')
     ? null
     : (isGlobal
       ? buildHookCommand(targetDir, 'gsd-update-banner.js', hookOpts)
@@ -14759,7 +15239,7 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
 // ahead of this gate, with no revert path, so it is left on disk broken;
 // every other (settings.json-based) runtime writes strictly after this gate,
 // so a failure here means nothing new was persisted for it.
-const ENTRYPOINT_LEFT_UNREVERTED_RUNTIMES = new Set(['cursor', 'windsurf', 'kimi', 'kimi-code', 'cline']);
+const ENTRYPOINT_LEFT_UNREVERTED_RUNTIMES = new Set(['cursor', 'windsurf', 'antigravity', 'kimi', 'kimi-code', 'cline']);
 function describeEntrypointConsequence(invalidRuntime) {
   if (invalidRuntime === 'codex') return 'reverted: its pre-install snapshot was restored';
   if (ENTRYPOINT_LEFT_UNREVERTED_RUNTIMES.has(invalidRuntime)) return 'NOT reverted: its config file is already written and was left on disk — fix the reported path and rerun install';
@@ -14834,8 +15314,8 @@ function finishInstall(settingsPath, settings, statuslineCommand, shouldInstallS
   const { isOpencode, isCodex, isCursor, isAugment, isQwen, isHermes, isCline } = runtimeFlags(runtime);
   const plan = resolveInstallPlan(runtime);
 
-  // #4249 Major: validate BEFORE this function's own settings.json write (and
-  // before writeNonClaudeDefaults) instead of after. Cursor/Windsurf/Kimi/Cline
+  // #4249 Major: validate BEFORE this function's own settings.json write
+  // instead of after. Cursor/Windsurf/Kimi/Cline
   // already persisted their config inside install() by this point, with no
   // rollback path covering those writes; Codex also persists inside install()
   // but its rollback binds to a full pre-install snapshot restore, so it IS
@@ -14969,12 +15449,6 @@ function finishInstall(settingsPath, settings, statuslineCommand, shouldInstallS
     configureAntigravityPermissions(isGlobal, configDir);
     configureAntigravityMcpConfig(isGlobal, configDir);
   }
-
-  // #2834: defaults.json (resolve_model_ids + runtime) is now written BEFORE
-  // installCodexConfig via writeNonClaudeDefaults(runtime) — extracted into a
-  // function so it can run at the right point in the flow (before agent TOML
-  // generation reads it). This call is idempotent (preserves existing values).
-  writeNonClaudeDefaults(runtime);
 
   // program is the runtime display label (ADR-1239 Phase B / #1679). The command
   // is generated from the surface this runtime registered in this install scope
@@ -15788,8 +16262,13 @@ function installAllRuntimes(runtimes, isGlobal, isInteractive) {
   const installerMigrations = discoverInstallerMigrations({
     migrationsDir: path.join(_gsdLibDir, 'installer-migrations'),
   });
+  // #7312: the runtimes with a first claim in ~/.gsd that have not finished yet.
+  const unfinishedDefaults = [];
+  _warnedDefaultsProblems.clear();
 
+  // A throw in install(), in the entry point validation or in finishInstall ends here.
   const rollbackFinalizedInstallerMigrations = (error) => {
+    takeBackUnfinishedDefaults(unfinishedDefaults);
     const rollbackFailures = [];
     // #4249: this discriminates on the error's KIND, never on which runtime
     // owns the failing entrypoint. `wide` is true for ANY entrypoint-validation
@@ -15830,13 +16309,18 @@ function installAllRuntimes(runtimes, isGlobal, isInteractive) {
   };
 
   try {
+    // #6648: a refusal for one runtime must come before any of them writes.
+    for (const runtime of runtimes) antigravityInstallPreflight(isGlobal, runtime);
     for (const runtime of runtimes) {
-      const result = install(isGlobal, runtime, { installerMigrations });
+      const result = install(isGlobal, runtime, { installerMigrations, unfinishedDefaults });
       results.push(result);
     }
   } catch (error) {
     rollbackFinalizedInstallerMigrations(error);
-    throw error;
+    if (!error.cleanRefusal) throw error;
+    console.error(refusalMessage(error));
+    process.exitCode = 1;
+    return;
   }
 
   const statuslineRuntimes = [DEFAULT_RUNTIME];
@@ -15876,6 +16360,8 @@ function installAllRuntimes(runtimes, isGlobal, isInteractive) {
               configuredEntrypoints: selectedConfiguredEntrypoints(result),
             }
           );
+          const finished = unfinishedDefaults.findIndex((claim) => claim.runtime === result.runtime);
+          if (finished !== -1) unfinishedDefaults.splice(finished, 1);
         }
       };
 
@@ -15998,6 +16484,7 @@ module.exports = {
     buildKimiAgentArtifacts,
     convertClaudeToOpencodeFrontmatter,
     collectInstalledClaudeLeaks,
+    rewriteInstalledIncludes,
     convertClaudeToKiloFrontmatter,
     configureOpencodePermissions,
     neutralizeAgentReferences,
@@ -16018,6 +16505,7 @@ module.exports = {
     // #2096 Phase B Upgrades 1+2 — Antigravity permission-writer + MCP companion
     toTildePosixPath,
     buildAntigravityAllowRules,
+    refusalMessage,
     configureAntigravityPermissions,
     configureAntigravityMcpConfig,
     // #2097 UPGRADE 3 — Augment MCP companion (settings.json-hosted)
@@ -16070,6 +16558,10 @@ module.exports = {
     saveLocalPatches,
     reportLocalPatches,
     validateHookFields,
+    cleanupOrphanedHooks,
+    pruneManagedSettingsHooks,
+    mergeSharedGsdHooks,
+    isSharedGsdHook,
     populatePristineDir,
     describeBaselineCoverage,
     _resolveUserArtifactStagingRoot,
@@ -16093,9 +16585,13 @@ module.exports = {
     // #1191 — exported so tests exercise the REAL readSettings, not a replica
     readSettings,
     writeSettings,
+    SETTINGS_SYMLINK_REFUSAL,
     writeNonClaudeDefaults,
     stripJsonComments,
     copyWithPathReplacement,
+    RUNTIME_CONTENT_DISPATCH,
+    isDefaultGlobalInstallRoot,
+    retargetProfileWorkflowToInstallRoot,
   };
 
 // Main logic — only run when not loaded as a module for testing

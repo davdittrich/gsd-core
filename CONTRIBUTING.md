@@ -305,6 +305,10 @@ When a change genuinely has no user-facing documentation impact (infrastructure 
 
 When unsure whether a change is user-facing, **update the docs**.
 
+### The published site
+
+The GSD Core pages on docs.opengsd.net, all but `introduction` and `quickstart`, are exported from `docs/` in this repository, from the latest release. Edit `docs/` here, not those pages in `open-gsd/docs`. A new page needs no registration. A page meant only for contributors goes on the exclude list in `scripts/export-docs-site.config.json`. When you rename a page, add a redirect for its old address there too. `npm run lint:ci` fails on the violations the export lists, such as a dead link, an unsafe address or a page that would not parse on the site. See [How to export the docs to the published site](docs/how-to/export-the-docs-site.md).
+
 ### Adding a feature to `docs/FEATURES.md`
 
 **`docs/FEATURES.md` is generated. Do not edit it by hand.** Add one fragment
@@ -397,7 +401,7 @@ const assert = require('node:assert/strict');
 
 There are two approved cleanup patterns. Choose the one that fits the situation.
 
-**Pattern 1 — Shared fixtures (`beforeEach`/`afterEach`):** Use when all tests in a `describe` block share identical setup and teardown. This is the most common case.
+**Pattern 1 — Shared fixtures (`beforeEach`/`afterEach`):** Use when all tests in a `describe` block share identical setup and teardown. This is the most common case. A fixture built once in `before()` or at module scope is instead cleaned in `after()`.
 
 ```javascript
 // GOOD — shared setup/teardown with hooks
@@ -459,7 +463,7 @@ const { createTempProject, createTempGitProject, createTempDir, cleanup, runGsdT
 | `createTempProject(prefix?)` | tmpDir with `.planning/phases/` | Testing GSD tools that need planning structure |
 | `createTempGitProject(prefix?)` | Same + git init + initial commit | Testing git-dependent features |
 | `createTempDir(prefix?)` | Bare temp directory | Testing features that don't need `.planning/` |
-| `cleanup(tmpDir)` | Removes directory recursively | Always use in `afterEach` |
+| `cleanup(tmpDir)` | Removes directory recursively | A per-test directory: in `afterEach` or `t.after()`. A fixture built in `before()` or at module scope: in `after()` |
 | `runGsdTools(args, cwd, env?)` | Runs a gsd-tools command in the test process (no child process) | Testing CLI commands |
 | `await runGsdToolsAsync(args, cwd, env?)` | The same, for any command including the asynchronous ones | Testing `capability`, `review-lane`, `websearch` and the other commands `runGsdTools` refuses |
 | `runGsdToolsProcess(args, cwd, env?)` | Runs the same command in a spawned `node gsd-tools.cjs` | Testing the process boundary itself, from a `*.process.test.cjs` file |
@@ -511,8 +515,13 @@ assert.equal(r.exitCode, 0);
 | `runNode(argv, opts)` | `process.execPath` |
 | `runGit(argv, opts)` | `git` |
 | `runHook(scriptPath, argv, opts)` | `opts.interpreter` (default `process.execPath`; pass `'bash'` for a shell script) |
+| `runSeamAsync(command, argv, opts)` | `command`, asynchronously; returns a Promise of the same union; no kill bound (#7259) |
+| `runGitAsync(argv, opts)` | `git`, asynchronously, as `runGit` without a kill bound (#7259) |
 
-`opts`: `{ cwd, env, input, timeoutMs, killSignal, interpreter }`.
+`opts` for the sync primitives: `{ cwd, env, input, timeoutMs, killSignal, interpreter }`. The async
+primitives take `{ cwd, env, input }` and apply the sync per-stream output cap (1 MiB of raw
+bytes, so a child past it is `BUFFER_OVERFLOW`); passing them `timeoutMs` or `holdStdin` throws a
+`TypeError` rather than being ignored.
 
 Every call returns the same discriminated union — `{ outcome, exitCode, stdout, stderr, timedOut,
 signal, killed, code }` — and **never throws** for a child's exit code, a timeout, a buffer
@@ -525,8 +534,13 @@ assert.equal(r.timedOut, true);
 
 Two rules the seam enforces for you:
 
-- **Every call is timeout-bounded.** `timeoutMs` defaults to 60s; there is no unbounded path. An
-  unbounded subprocess is an indefinite hang, and it is how macOS CI silently stops reporting.
+- **The sync primitives are timeout-bounded; the async ones prevent hangs instead.** `runNode`,
+  `runGit` and `runHook` carry the `timeoutMs` backstop (default 60s). `runSeamAsync` and
+  `runGitAsync` carry no kill bound, for work that legitimately outlasts it on a loaded host.
+  They close stdin (or write `input` once and end it), apply the seam's non-interactive
+  environment, and write an in-flight marker for the child and a stall record when it is slow.
+  A subprocess that can wait on stdin, a prompt or the network with none of that is an indefinite
+  hang, and it is how macOS CI silently stops reporting.
 - **`outcome` distinguishes cases that look identical.** A timeout and a `maxBuffer` overflow both
   report `exitCode: null` and `signal: 'SIGTERM'`, differing only in `code` (`ETIMEDOUT` vs
   `ENOBUFS`). Branch on `outcome`, never on `signal`.
@@ -541,9 +555,9 @@ local helper and delegate the spawn to the seam.
 the only bound: completion decides, and a child that is killed fails through `requireExited`
 (#7148). `local/spawn-timeout-below-backstop` reports a `timeout`/`timeoutMs` below the backstop;
 the existing sites are counted in `eslint-rules/spawn-timeout-below-backstop.baseline.json` and
-migrated by #7152. The class-norm constants in `tests/helpers/timeouts.cjs` (`PROBE_TIMEOUT_MS`,
-`GIT_TIMEOUT_MS`, `BUILD_TIMEOUT_MS`, `INSTALL_TIMEOUT_MS`) that sit below the backstop are
-grandfathered by that baseline pending #7152; do not add new uses. Write a local timeout constant
+migrated by #7174. The class-norm constants in `tests/helpers/timeouts.cjs` (`GIT_TIMEOUT_MS`,
+`BUILD_TIMEOUT_MS`, `INSTALL_TIMEOUT_MS`) that sit below the backstop are
+grandfathered by that baseline pending #7174; do not add new uses. Write a local timeout constant
 only for a bound ABOVE the backstop (a real `tsc` compile, a `regen:derived` run, ...), give it its
 own name, never a `timeouts.cjs` export name, and state the evidence that the command needs it.
 
@@ -1313,6 +1327,12 @@ diffs are readable). Run it after a change to any of those, before committing:
 npm run regen:derived
 ```
 
+Adding, renaming or removing a shipped file also changes `docs/INSTALL-MANIFEST.json`
+(`npm run gen:install-manifest`, after `npm run build`; ADR-4909 D3). A conflict it reports
+(two files for one destination, or one name registered twice) is fixed in the tree, not
+regenerated away. A new agent that is not a `.compact.md` rendering is also added to
+`agents` in `.claude-plugin/plugin.json`.
+
 Optional local pre-commit hook entry (Git-native):
 
 `.githooks/pre-commit` is **committed** — you do not write it, you only point git at
@@ -1447,7 +1467,7 @@ documentation that tells you never to run `git add -A` — is not executable and
 The same `# gsd-scan-ignore: #NNN` declaration as the `--files` guard exempts a deliberate
 counter-example, on the invocation's own line, in shell-comment position, with a reason naming a
 tracking issue or URL. Both guards share one tokenizer and one marker implementation
-(`tests/helpers/shipped-command-scan.cjs`) so the two conventions can never drift into two rules
+(`scripts/lib/shipped-command-scan.cjs`) so the two conventions can never drift into two rules
 wearing one name.
 
 **Known limits.** The scan (`tests/helpers/planning-add-guard.cjs`) is a token-oriented text scan,
@@ -1460,6 +1480,63 @@ lines. The scan also only models `git add` and `git commit -a`/`--all` as stagin
 does not recognize `git stash`, `git rm --cached`, `git restore --staged`, or
 `git update-index --add`, any of which can also move `.planning/` content into a state a later
 commit picks up.
+
+### How to fix a `lint-shipped-contract` finding
+
+`node scripts/lint-shipped-contract.cjs` (part of `npm run lint:ci`) reads every `.md` under
+`gsd-core/workflows/`, `gsd-core/references/`, `agents/`, `commands/` and `skills/`. Each finding is
+printed as `file:line: rule reason: detail`.
+
+**R7, commands in shell fences** (`bash`, `sh`, `shell`, `zsh`):
+
+| Reason | Fix |
+|---|---|
+| `disallowed_command` | Use a shell builtin, a function defined in a fence of the same file, or a command in the table. `find`, `timeout` and `gtimeout` are refused; see below. |
+| `disallowed_flag` | Drop the flag the message names. `grep -P` has no engine on macOS; use `grep -E` or `sed -E`. |
+| `not_shell` | The line is a tool call such as `Agent(…)` or `Glob(…)`. Move it to a ` ```text ` fence and keep the condition under which it runs readable. |
+| `unparsed_shell` | Close the fence, quote or substitution. A fence that itself holds a fence needs four backticks on the outer one. |
+| `untracked_ignore` | Name an issue or URL in the `gsd-scan-ignore` marker, or remove the marker. |
+
+**Instead of `find`:**
+
+- For a known shallow directory, such as under `.planning/`, use a glob loop that works in bash and
+  zsh, with or without `set -e`: `shopt -s nullglob 2>/dev/null || setopt NULL_GLOB`, then
+  `for f in dir/*.md; do [ -e "$f" ] || continue; …; done`.
+- For files anywhere in the user's project, use
+  `git -c core.quotePath=false grep --no-color --no-index --exclude-standard -l -e '' -- '<pathspec>' 2>/dev/null`.
+  It works inside and outside a repository, enters nested repositories, and lists neither deleted
+  files nor symlinks. Its two limits: it lists no empty file, and with `--exclude-standard` it leaves
+  out a tracked file that matches an ignore rule. It exits 1 when nothing matches. When the step
+  needs ignored files, drop `--exclude-standard` and add `':(exclude,glob)**/node_modules/**'`.
+  Names have no `./` prefix; add one (`sed 's|^|./|'`) where they become arguments.
+- For a test on a file's age, read the time with `node`.
+
+A refused command or flag is also reported when the command is named by a literal path
+(`/usr/bin/find`), in a literal `eval` string, in a heredoc fed to a shell, and in a
+fence with no language. A command the table has no row for is not reported there. An untagged fence
+which does not parse as a whole, because of an unbalanced quote (`echo don't`) or pseudo code
+(`Agent(y)`), is read line by line: only lines that parse are checked, `find` counts only with a path
+or an option among its arguments, and `timeout` only with a duration, a variable or an option first.
+A bare name (`find src`) is not seen in such a fence, because it reads like prose. This rule cannot
+tell prose such as `timeout 5 minutes is too short` or `find the file in ./src` from
+a command; put such prose outside the fence. The reader does not follow a command name built at run
+time, and it does not read a script piped into a shell (`echo '…' | sh`).
+
+**To add a command to the table**, add a row to `EXTERNAL` in `scripts/lib/shipped-shell-table.cjs`
+in the same PR as the first shipped call of it; a test fails on an unused row. Add it only if it is
+present on Linux, macOS and Git Bash, or the step probes for it first.
+
+**R8, the `<arguments>` block** (commands and skills that take arguments): put
+`<arguments>$ARGUMENTS</arguments>` first after the frontmatter, then a blank line and the data note
+(copy it from an existing command). Write `$ARGUMENTS` nowhere else; refer to the `<arguments>` block
+instead. A template that takes no arguments carries no block.
+
+**R9, `unreachable_workflow`:** reference the workflow from a command, agent or skill, directly or
+through a workflow one of them reaches, or delete it.
+
+The only exemption is `# gsd-scan-ignore: #NNN` (a number from 1 up, or a URL with a host) on the
+finding's own line, for a deliberate counter-example. A marker without that reference is a finding on
+any markdown line.
 
 ### A conflicted PR runs no CI
 

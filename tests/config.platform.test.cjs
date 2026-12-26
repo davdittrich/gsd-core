@@ -56,6 +56,13 @@
  *   a real key file from leaking in (windows-env-var)
  * - "detects Serply Search from file-based key" — reads serply_api_key from the
  *   sandboxed home directory, resolved via USERPROFILE on Windows (windows-env-var)
+ * - "detects Keenable Search from env var" — asserts KEENABLE_API_KEY detection
+ *   resolved against the sandboxed home directory (windows-env-var)
+ * - "keenable_search is false when env var absent and no key file" — asserts the
+ *   opt-in default against the sandboxed home — on Windows only USERPROFILE keeps
+ *   a real key file from leaking in (windows-env-var)
+ * - "detects Keenable Search from file-based key" — reads keenable_api_key from the
+ *   sandboxed home directory, resolved via USERPROFILE on Windows (windows-env-var)
  * - "webrouter_search defaults to false with no key to detect" — asserts the
  *   opt-in default against the sandboxed home (windows-env-var)
  * - "webrouter_search stays false when a webrouter_api_key file exists" — no key
@@ -68,6 +75,11 @@
  * - "merges nested workflow keys from defaults.json preserving unset keys" — same
  *   defaults.json read from the sandboxed home directory, resolved via USERPROFILE
  *   on Windows (windows-env-var)
+ * - #5681 "a symlinked store is written through, and the link survives" — creates
+ *   a real file symlink at defaults.json; creation needs privilege on Windows
+ *   (symlink-keyword)
+ * - #5681 "a dangling symlinked store is refused, and the link is left as it was"
+ *   — creates a real dangling file symlink (symlink-keyword)
  */
 
 const { test, describe, beforeEach, afterEach } = require('node:test');
@@ -113,6 +125,7 @@ describe('#4976: config-new-project resolves the global-defaults store through G
     { file: 'perplexity_api_key', key: 'perplexity', env: 'PERPLEXITY_API_KEY' },
     { file: 'jina_api_key', key: 'jina', env: 'JINA_API_KEY' },
     { file: 'serply_api_key', key: 'serply_search', env: 'SERPLY_API_KEY' },
+    { file: 'keenable_api_key', key: 'keenable_search', env: 'KEENABLE_API_KEY' },
   ];
 
   function writeStoreFile(home, name, content) {
@@ -574,6 +587,34 @@ describe('config-ensure-section command', () => {
     assert.strictEqual(config.serply_search, true);
   });
 
+  test('detects Keenable Search from env var', () => {
+    const result = runGsdTools('config-ensure-section', tmpDir, isolatedEnv({ home: tmpDir, override: { KEENABLE_API_KEY: 'test-key' } }));
+    assert.ok(result.success, `Command failed: ${result.error}`);
+
+    const config = readConfig(tmpDir);
+    assert.strictEqual(config.keenable_search, true);
+  });
+
+  test('keenable_search is false when env var absent and no key file', () => {
+    const result = runGsdTools('config-ensure-section', tmpDir, isolatedEnv({ home: tmpDir, override: { KEENABLE_API_KEY: '' } }));
+    assert.ok(result.success, `Command failed: ${result.error}`);
+
+    const config = readConfig(tmpDir);
+    assert.strictEqual(config.keenable_search, false);
+  });
+
+  test('detects Keenable Search from file-based key', () => {
+    const gsdDir = path.join(tmpDir, '.gsd');
+    fs.mkdirSync(gsdDir, { recursive: true });
+    fs.writeFileSync(path.join(gsdDir, 'keenable_api_key'), 'test-key', 'utf-8');
+
+    const result = runGsdTools('config-ensure-section', tmpDir, isolatedEnv({ home: tmpDir, override: { KEENABLE_API_KEY: '' } }));
+    assert.ok(result.success, `Command failed: ${result.error}`);
+
+    const config = readConfig(tmpDir);
+    assert.strictEqual(config.keenable_search, true);
+  });
+
   test('webrouter_search defaults to false with no key to detect', () => {
     const result = runGsdTools('config-ensure-section', tmpDir, isolatedEnv({ home: tmpDir }));
     assert.ok(result.success, `Command failed: ${result.error}`);
@@ -647,3 +688,55 @@ describe('config-ensure-section command', () => {
   });
 });
 
+describe('#5681: a symlinked defaults store', () => {
+  test('a symlinked store is written through, and the link survives', { skip: process.platform === 'win32' }, (t) => {
+    const gsdHome = createTempDir('gsd-5681-link-');
+    const dotfiles = createTempDir('gsd-5681-dotfiles-');
+    t.after(() => { cleanup(gsdHome); cleanup(dotfiles); });
+    const real = path.join(dotfiles, 'defaults.json');
+    fs.writeFileSync(real, JSON.stringify({ runtime: 'codex', model_profile: 'quality' }));
+    const defaultsPath = path.join(gsdHome, '.gsd', 'defaults.json');
+    fs.mkdirSync(path.dirname(defaultsPath), { recursive: true });
+    fs.symlinkSync(real, defaultsPath);
+
+    const result = runGsdTools(['config-save-defaults', JSON.stringify({ model_profile: 'balanced' })], gsdHome, { GSD_HOME: gsdHome });
+    assert.ok(result.success, result.error);
+    assert.ok(fs.lstatSync(defaultsPath).isSymbolicLink(), 'the store must still be a symlink after a save');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(real, 'utf-8')), { runtime: 'codex', model_profile: 'balanced' },
+      'the save must land in the link target, merged');
+  });
+
+  // existsSync follows a link, so a dangling one must not read as a missing
+  // store: the write would replace the link with a regular file.
+  test('a dangling symlinked store is refused, and the link is left as it was', { skip: process.platform === 'win32' }, (t) => {
+    const gsdHome = createTempDir('gsd-5681-dangling-');
+    t.after(() => cleanup(gsdHome));
+    const missing = path.join(gsdHome, 'unmounted', 'defaults.json');
+    const defaultsPath = path.join(gsdHome, '.gsd', 'defaults.json');
+    fs.mkdirSync(path.dirname(defaultsPath), { recursive: true });
+    fs.symlinkSync(missing, defaultsPath);
+
+    const result = runGsdTools(['--json-errors', 'config-save-defaults', JSON.stringify({ model_profile: 'balanced' })], gsdHome, { GSD_HOME: gsdHome });
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(result.exitCode, 1);
+    assert.strictEqual(JSON.parse(result.error).reason, 'config_defaults_invalid');
+    assert.ok(fs.lstatSync(defaultsPath).isSymbolicLink(), 'the link must survive a refused save');
+    assert.strictEqual(fs.readlinkSync(defaultsPath), missing);
+    assert.ok(!fs.existsSync(missing), 'nothing is written at the missing target');
+  });
+
+  // #7517: a config.json that is a link to nothing reads as no file, and a write would create whatever it names.
+  test('a dangling symlinked config.json is refused by the writers, and its target is not made', { skip: process.platform === 'win32' }, (t) => {
+    const dir = createTempDir('gsd-7517-dangling-');
+    t.after(() => cleanup(dir));
+    const target = path.join(dir, 'elsewhere.json');
+    fs.mkdirSync(path.join(dir, '.planning'));
+    fs.symlinkSync(target, path.join(dir, '.planning', 'config.json'));
+
+    for (const args of [['config-set', 'workflow.research', 'false'], ['config-new-project']]) {
+      const result = runGsdTools(args, dir, isolatedEnv({ home: dir }));
+      assert.strictEqual(result.success, false, `${args[0]}: ${result.output}`);
+    }
+    assert.ok(!fs.existsSync(target), 'nothing is written at the missing target');
+  });
+});
