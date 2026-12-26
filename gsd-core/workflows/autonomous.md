@@ -340,9 +340,7 @@ If discuss printed `DISCUSS STOPPED`, go to handle_blocker with that line. Check
 
 **3a.5. UI Design Contract (Frontend Phases)**
 
-> Read `gsd-core/references/autonomous-ui-design-contract.md` now and follow it exactly: it holds the full instructions.
-
-**Inputs:** from execute_phase. Set `PHASE_NUM` and `PHASE_DIR` to its values. Resolves whether the phase needs a UI-SPEC.md generated before planning via active `plan:pre` step hooks. Always non-blocking — proceeds to 3b regardless of outcome.
+Writes a missing UI-SPEC.md; non-blocking. Set `PHASE_NUM` and `PHASE_DIR` to the values of execute_phase, then read `gsd-core/references/autonomous-ui-design-contract.md`.
 
 Read and execute: `$HOME/.claude/gsd-core/references/autonomous-ui-design-contract.md`
 
@@ -443,7 +441,8 @@ $ARGUMENTS
 GSD_ARGS_END
 GSD_ARGS=${GSD_ARGS%$'\n'}
 GSD_WS=$(echo -E " $GSD_ARGS " | tr -s '[:space:]' ' ' | sed -nE 's/["'\'']([^"'\'' ]*)["'\'']/\1/g;s/.* --ws[= ]([[:alnum:]][[:alnum:]._-]*)["'\'']? .*/--ws \1/p')
-EXECUTE_POST_HOOKS_JSON=$(gsd_run loop render-hooks execute:post ${GSD_WS:+--ws=${GSD_WS##* }} --raw)
+LOOP_PHASE="${PHASE_NUM}"
+EXECUTE_POST_HOOKS_JSON=$(gsd_run loop render-hooks execute:post --raw ${LOOP_PHASE:+--phase} ${LOOP_PHASE:+"$LOOP_PHASE"} ${GSD_WS:+--ws=${GSD_WS##* }})
 ```
 
 Resolve active step hooks from `EXECUTE_POST_HOOKS_JSON` where `kind == "step"` and `ref.skill == "code-review"`.
@@ -537,7 +536,8 @@ GSD_ARGS_END
 GSD_ARGS=${GSD_ARGS%$'\n'}
 GSD_WS=$(echo -E " $GSD_ARGS " | tr -s '[:space:]' ' ' | sed -nE 's/["'\'']([^"'\'' ]*)["'\'']/\1/g;s/.* --ws[= ]([[:alnum:]][[:alnum:]._-]*)["'\'']? .*/--ws \1/p')
 UI_SPEC_FILE=$(ls "${PHASE_DIR}"/*-UI-SPEC.md 2>/dev/null | head -1)
-HOOKS_JSON=$(gsd_run loop render-hooks verify:post ${GSD_WS:+--ws=${GSD_WS##* }} --after-fingerprint "${PHASE_DIR}" --raw)
+LOOP_PHASE="${PHASE_NUM}"
+HOOKS_JSON=$(gsd_run loop render-hooks verify:post --after-fingerprint "${PHASE_DIR}" --raw ${LOOP_PHASE:+--phase} ${LOOP_PHASE:+"$LOOP_PHASE"} ${GSD_WS:+--ws=${GSD_WS##* }})
 ```
 
 Read the `activeHooks` array directly from the `HOOKS_JSON` value already in context (do not invoke a shell `jq` pipeline — parse as the JSON object it is). **If `activeHooks` is empty or absent:** skip silently to the iterate step. `--after-fingerprint "${PHASE_DIR}"` (#5105) moves a step whose declared artifact already exists in `PHASE_DIR` into `skippedHooks` instead of `activeHooks` (execute-phase ran it).
@@ -719,17 +719,7 @@ When any phase operation fails or a blocker is detected, present 3 options via A
 
 **On "Skip this phase":** Log `Phase {N} ⏭ {Name} — Skipped by user` and proceed to iterate.
 
-**On "Stop autonomous mode":** Display progress summary:
-
-```
-### GSD ► AUTONOMOUS ▸ STOPPED
-
- Completed: {list of completed phases}
- Skipped: {list of skipped phases}
- Remaining: {list of remaining phases}
-
- Resume with: /gsd:autonomous ${ONLY_PHASE ? "--only " + ONLY_PHASE : "--from " + next_phase}${TO_PHASE ? " --to " + TO_PHASE : ""}
-```
+**On "Stop autonomous mode":** Read and execute `gsd-core/workflows/autonomous/steps/stop-summary.md`.
 
 </step>
 
