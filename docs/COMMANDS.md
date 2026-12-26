@@ -2596,7 +2596,7 @@ Record state transition after plan-phase completes (Planned/Ready to execute).
 **Produces:** Updated `STATE.md` with post-planning state. When a different phase is executing (its `Phase:` line ends `— EXECUTING`), the executing phase's current phase, name, Phase/Plan/Status lines and Total Plans in Phase stay as they are (#6509): the planned phase is recorded on an `Also planned: Phase 3 (Name) — 2 plans` line in `## Current Position`, and the response carries `current_phase_kept` with the executing phase. Otherwise:
 
 - `Status` becomes `Ready to execute`, or `In progress` when work on the phase has begun (a bare `Ready` counts as unedited).
-- `--plans` is written to `Total Plans in Phase:` when STATE.md has that line, and every plan line stays as written, as before. `state advance-plan` reads that total only beside a `Current Plan:` line, so a lone `Plan: N of M` line keeps the old `M` there.
+- `--plans` is written to `Total Plans in Phase:` when STATE.md has that line, and every plan line stays as written, as before.
 - A rerun that changes nothing exits 0 with `updated: []` and a `warning`.
 - A `--plans` count above 9007199254740991 is refused (`usage`) and nothing is written.
 - With no `Total Plans in Phase:` line, `--plans` is written to the `Plan:` and `Current Plan:` line in `## Current Position` (anywhere in the body when STATE.md has no such section). A plan line outside that section is neither read nor changed. A same-phase replan keeps the recorded plan number, `N of M` spelling and trailing text (a bare `N` gains ` of M`, plus ` in current phase` when no text follows); a replan for a new phase resets the line to `0 of M in current phase`. The command's `updated` list then names `Current Position` and `Plan` (or `Current Plan`).

@@ -2261,7 +2261,7 @@ function readPlanValue(raw: string | null | undefined): PlanPosition | null {
 
 /**
  * The three plan lines, read once. `planSource` is the text the `Plan` field is read from, where that is
- * not the whole of `content`: `plannedPhaseCore` passes the `## Current Position` section it writes (#5320). `transitionCore` has already masked fenced code
+ * not the whole of `content`: `advancePlanCore` passes its HOME text (#5320). `transitionCore` has already masked fenced code
  * (`FENCE_MASKED_TRANSITIONS`), so a fenced `Plan:` line never reaches this reader from those consumers;
  * `readRecordedPlanTotal` and `readPlanPosition` read their input unmasked. `ambiguous`: `Current Plan` and `Plan` both
  * read and record different plan numbers (differing totals are not a disagreement).
