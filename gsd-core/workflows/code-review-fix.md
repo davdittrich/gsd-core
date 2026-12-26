@@ -584,11 +584,13 @@ it. It is idempotent: a re-render that changes nothing reports `unchanged` and w
 The `.iterN.md` backup removal below runs only if AUTO_MODE is true. The #5019 lane-evidence removal fence at the end of this step runs whatever AUTO_MODE is.
 
 **Removes the `.iterN.md` scratch — deliberately AFTER `record_disposition`, not at the end of the
-loop.** #3190: convergence removes the backups; degradation retains them. They are the only surviving record of what an earlier iteration fixed (the
+loop.** #3190: convergence removes the backups; degradation retains them. They are the only
+surviving record of what an earlier iteration fixed (the
 re-review drops fixed findings), so deleting them inside the loop made the ledger record those as
 `open (not in the current review)`, the distinction #3829 exists to make.
 
-Converged (re-derived: no shell state survives) means a final `REVIEW.md` at `status: clean` with no `.unverified` marker. Every other stop keeps the
+Converged (re-derived: no shell state survives) means a final `REVIEW.md` at `status: clean` with
+no `.unverified` marker. Every other stop keeps the
 backups.
 
 ```bash
