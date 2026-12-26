@@ -4863,7 +4863,7 @@ See [Configuration: Claude Code session advisor](CONFIGURATION.md#claude-code-se
 
 **Requirements:**
 - REQ-CODE-REVIEW-POST-01: `loop render-hooks code-review:post --raw` resolves; the point is part of the generated host contract.
-- REQ-CODE-REVIEW-POST-02: The point dispatches once per ledger write. An unchanged, skipped or refused run dispatches nothing.
+- REQ-CODE-REVIEW-POST-02: The point renders once per ledger write. An unchanged, skipped or refused run renders nothing.
 - REQ-CODE-REVIEW-POST-03: Only `step` hooks run there. A failing hook records a warning and never blocks the phase.
 - REQ-CODE-REVIEW-POST-04: A capability declaring a hook at `code-review:post` must declare an `engines.gsd` range that excludes cores older than 1.26.0; the registry build enforces it.
 

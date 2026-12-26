@@ -107,6 +107,10 @@ function runBlocks(blocks, { args, preset, dedent = false }) {
     for (const k of ['GSD_WS', 'GSD_WORKSTREAM', 'GSD_ARGS', 'TDD_MODE', 'PLAN_PRE_HOOKS_JSON', 'EXECUTE_POST_HOOKS_JSON']) delete env[k];
     // For the calls that pass the phase directory: the space splits the value if a call drops its quotes.
     env.PHASE_DIR = 'PHASE DIR';
+    // code-review-disposition.md renders code-review:post only after a ledger write, so give it a review to record.
+    env.PHASE_NUMBER = '1';
+    fs.mkdirSync(path.join(dir, 'PHASE DIR'));
+    fs.writeFileSync(path.join(dir, 'PHASE DIR', '01-REVIEW.md'), '---\nstatus: issues_found\n---\n### CR-01: a finding\n');
     if (preset !== undefined) env.GSD_WS = preset;
     // bash, not sh: the blocks use `read -d`, `[[ ]]` and `$'\n'`, which dash does not have.
     const r = runHook(posix(scriptFile), [], { interpreter: 'bash', cwd: dir, env });
