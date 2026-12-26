@@ -21330,8 +21330,12 @@ describe('phase remove: summary files stop the delete (#7521)', () => {
     const exclude = path.join(outer, '.git', 'info', 'exclude');
     const read = () => (fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '');
     const before = read();
-    const preload = failWhen(['rmSync'], `a.includes('${FINISHED}')`, 'EPERM');
-    const result = runTools(['phase', 'remove', '2'], project, { preload });
+    const realRm = fs.rmSync;
+    t.mock.method(fs, 'rmSync', function (target, ...rest) {
+      if (String(target).includes(FINISHED)) throw Object.assign(new Error('EPERM: simulated failure'), { code: 'EPERM' });
+      return realRm.call(this, target, ...rest);
+    });
+    const result = runGsdToolsCaptured(['phase', 'remove', '2'], project);
     assert.strictEqual(result.exitCode, 0, result.stderr);
     assert.strictEqual(JSON.parse(result.stdout).directory_left_behind.git_ignored, false);
     assert.strictEqual(read(), before);
