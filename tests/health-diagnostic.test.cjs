@@ -7,7 +7,7 @@
  * Test matrix:  .gsd/phase/refactor-3309-health-diagnostic-rule-table/50-test-matrix.md
  *
  * Covers test-matrix section 2 (rows 9-16) against the FULLY WIRED rule
- * table (`RULES` now carries all 38 rules — see the "RULES" describe block
+ * table (`RULES` now carries all 39 rules — see the "RULES" describe block
  * below for the exact per-group count — 31 extracted from
  * `cmdValidateHealth`, `src/verify.cts:1616-2577`, which is one fewer than
  * the design doc's own prose figure of "32" (that doc flags its table and
@@ -196,7 +196,8 @@ describe('applyRepairs — risk gating (hand-constructed diagnostics)', () => {
       fakeDiagnostic('W018', REMEDY_ACTION.BACKFILL_MILESTONES, REMEDY_RISK.NONE),
     ];
     const result = applyRepairs(resolveProjectContext(tmpDir), diagnostics, true, false);
-    assert.deepEqual(result.applied.sort(), ['W003', 'W008', 'W016', 'W018']);
+    // #7517: W003 is not applied here, because createConfig leaves the config.json that is already there.
+    assert.deepEqual(result.applied.sort(), ['W008', 'W016', 'W018']);
     assert.deepEqual(result.refused, []);
   });
 
@@ -281,25 +282,26 @@ describe('evaluateRuleTable — duplicate-code guard (row 13)', () => {
 
 // ─── RULES — the fully wired table ──────────────────────────────────────────
 //
-// 38 rule entries. Counted directly from each rule-group file's own exported
+// 39 rule entries. Counted directly from each rule-group file's own exported
 // `RULES` array: root-existence (4: E002/E003/E004/W001) + state-consistency
 // (6: W024/W002/W011/W021/W026/W031 — W031 is #5830's STATE.md size advisory)
 // + config-validation (12: W003/E005/W004/
-// W008/W016/W012/W013/W014/W015/W022/W029/W034 — W034 is #5505's tracked state.json) + phase-structure (5: W005/W023/
-// I001/W009/W030 — W030 is #5118's out-of-set verification report status) +
+// W008/W016/W012/W013/W014/W015/W022/W029/W035 — W035 is #5505's tracked state.json) + phase-structure (6: W005/W023/
+// I001/W009/W030/W034 — W030 is #5118's out-of-set verification report status,
+// W034 is #7521's unfinished phase removal) +
 // agent-install (1: W010) + roadmap-disk-consistency (2: W006/
 // W007) + worktree-health (3: W020/W017/W027) + milestone-archive-hygiene
 // (2: W018/W019) + install-surface-shadowing (1: W028, #2873 epic #2866
-// Phase 4a) + context-bridge (1: W032, #6430) + project-skills-budget (1: W033, #5249) = 38. config-validation.cts's W029 (#3586, epic #2292) is
+// Phase 4a) + context-bridge (1: W032, #6430) + project-skills-budget (1: W033, #5249) = 39. config-validation.cts's W029 (#3586, epic #2292) is
 // registered there per this batch's brief even though its subject
 // (`.planning/` tracked-but-ignored) is not config.json-sourced. E001 and
 // the home-directory guard (E010/I010) are deliberately NOT rows (design
 // doc, "Two guards that stay OUTSIDE the rule table entirely").
 
 describe('RULES', () => {
-  test('is the full, frozen 38-rule table with every code unique', () => {
+  test('is the full, frozen 39-rule table with every code unique', () => {
     assert.equal(Array.isArray(RULES), true);
-    assert.equal(RULES.length, 38);
+    assert.equal(RULES.length, 39);
     const codes = RULES.map((r) => r.code);
     assert.equal(new Set(codes).size, codes.length, 'every rule code must be unique');
   });
@@ -618,9 +620,9 @@ describe('health repair — GSD_PROJECT scoping (#3749)', () => {
   });
 });
 
-// ─── W034 remedy (#5505): shell quoting (the pasted command runs in health-diagnostic-w034.process.test.cjs) ──
+// ─── W035 remedy (#5505): shell quoting (the pasted command runs in health-diagnostic-w034.process.test.cjs) ──
 
-describe('W034 remedy quoting (#5505)', () => {
+describe('W035 remedy quoting (#5505)', () => {
 
   // Controls: plain stays bare, a space or quote takes POSIX single quotes. A backtick (ends the markdown code span) and RLO (reorders the shown path) leave as ANSI-C bytes; `\` and `'` are backslashed there.
   test('quoteShellArg: plain stays bare, a space or quote takes single quotes, a backtick and a format character take ANSI-C bytes', () => {

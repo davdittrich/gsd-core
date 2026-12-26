@@ -62,6 +62,19 @@ function readIgnoreFile(file: string): string {
 }
 
 /**
+ * Whether git ignores `<dir>/<filename>`, by every rule it reads: a later pattern can take back what
+ * `excludeFromGit` wrote, and an entry left behind can hide a path it was not written for (#7521).
+ * False when git cannot answer.
+ */
+export function isIgnoredByGit(dir: string, filename: string): boolean {
+  try {
+    return execGit(['check-ignore', '-q', '--', filename], { cwd: dir }).exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Ask git who decides about `<dir>/<filename>` today. 'ignored': a rule already hides it.
  * 'negated': the last matching rule is a `!` pattern, the user chose to track it (any
  * spelling or glob, git reads them all). 'open': no rule speaks. 'unknown': git failed or timed out
@@ -85,15 +98,16 @@ function ignoreVerdict(dir: string, filename: string): 'ignored' | 'negated' | '
  */
 export function excludeFromGit(projectRoot: string, dir: string, filename: string): boolean {
   try {
-    // gitignore cannot express a newline in a pattern, and git's line output could not be split.
-    if (/[\r\n]/.test(dir)) return false;
+    // gitignore cannot express a line break in a pattern (what follows it would be a second pattern),
+    // and git's line output could not be split.
+    if (/[\r\n]/.test(dir) || /[\r\n]/.test(filename)) return false;
     const revParse = probeGitTopLevel(dir, execGit, { timeout: GIT_PROBE_TIMEOUT_MS, queries: ['--git-path', 'info/exclude', '--show-prefix'] });
     const [excludeRel, prefix = '', toplevel] = splitLines(String(revParse.stdout));
     if (revParse.exitCode !== 0 || !excludeRel || !toplevel) return false;
     if (!repoOwnsProject(projectRoot, toplevel)) return false;
     // git resolves the path (a linked worktree uses the shared file); nothing here builds a `.git/...` path by hand.
     const exclude = path.resolve(dir, excludeRel);
-    const entry = `/${escapeGitignore(prefix)}${escapeGitignore(filename)}`;
+    const entry = ignoreRuleLine(filename, escapeGitignore(prefix));
     // git decides first: our own entry reads as 'ignored', and a later `!` rule (in-tree or global) still wins over a stale entry.
     const verdict = ignoreVerdict(dir, filename);
     if (verdict !== 'open') return verdict === 'ignored';
@@ -111,7 +125,8 @@ export function excludeFromGit(projectRoot: string, dir: string, filename: strin
 
 /** The anchored rule line `ignoreInTree` writes: the one builder, so a reader of the rule file (cmdCommit's migration carry) cannot drift from the writer. */
 export function ignoreRuleLine(filename: string, subpath = ''): string {
-  return `/${subpath}${escapeGitignore(filename)}`;
+  // git drops a trailing space unless it is escaped.
+  return `/${subpath}${escapeGitignore(filename).replace(/ +$/, (spaces) => '\\ '.repeat(spaces.length))}`;
 }
 
 /**

@@ -63,6 +63,7 @@ type Rule = healthDiagnosticMod.Rule;
 import { VALID_PROFILES, VALID_TIERS, VALID_PHASE_TYPES } from '../model-catalog.cjs';
 import { sanitizeLabel } from '../security.cjs';
 import { quoteShellArg } from '../shell-command-projection.cjs';
+import { maskIfSecret } from '../secrets.cjs';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import planningScopeMod = require('../planning-scope.cjs');
@@ -88,16 +89,19 @@ function checkW003(snapshot: PlanningSnapshot): Diagnostic[] {
 // ─── E005 — config.json JSON parse error (verify.cts:1825-1834) ────────────
 //
 // `exists: true, value: null` is exactly `buildConfigField`'s "present but
-// unparseable" contract (planning-snapshot.cts:268-281) — the same
-// discriminator that separates this from W003's "absent" case.
+// unusable" contract (planning-snapshot.cts) — the same
+// discriminator that separates this from W003's "absent" case. `unusable`
+// says why when it is not a syntax error: unreadable, not UTF-8, or no JSON
+// object (#7517).
 
 function checkE005(snapshot: PlanningSnapshot): Diagnostic[] {
   if (!snapshot.config.exists || snapshot.config.value !== null) return [];
+  const { unusable } = snapshot.config;
   return [
     {
       code: 'E005',
       severity: SEVERITY.ERROR,
-      message: 'config.json: JSON parse error',
+      message: `config.json: ${unusable ?? 'JSON parse error'}`,
       remedy: { action: REMEDY_ACTION.RESET_CONFIG, risk: REMEDY_RISK.DESTRUCTIVE, args: {} },
     },
   ];
@@ -114,7 +118,7 @@ function checkW004(snapshot: PlanningSnapshot): Diagnostic[] {
       {
         code: 'W004',
         severity: SEVERITY.WARNING,
-        message: `config.json: invalid model_profile "${profile as string}"`,
+        message: `config.json: invalid model_profile "${maskIfSecret('model_profile', profile) as string}"`,
         remedy: adviseRemedy(`Valid values: ${VALID_PROFILES.join(', ')}`),
       },
     ];
@@ -170,7 +174,7 @@ function checkW012(snapshot: PlanningSnapshot): Diagnostic[] {
       {
         code: 'W012',
         severity: SEVERITY.WARNING,
-        message: `config.json: invalid branching_strategy "${strategy as string}"`,
+        message: `config.json: invalid branching_strategy "${maskIfSecret('branching_strategy', strategy) as string}"`,
         remedy: adviseRemedy(`Valid values: ${VALID_BRANCHING_STRATEGIES.join(', ')}`),
       },
     ];
@@ -189,7 +193,7 @@ function checkW013(snapshot: PlanningSnapshot): Diagnostic[] {
       {
         code: 'W013',
         severity: SEVERITY.WARNING,
-        message: `config.json: context_window should be a positive integer, got "${cw as string}"`,
+        message: `config.json: context_window should be a positive integer, got "${maskIfSecret('context_window', cw) as string}"`,
         remedy: adviseRemedy('Set to 200000 (default) or 1000000 (for 1M models)'),
       },
     ];
@@ -255,14 +259,14 @@ function checkW022(snapshot: PlanningSnapshot): Diagnostic[] {
         diagnostics.push({
           code: 'W022',
           severity: SEVERITY.WARNING,
-          message: `config.json: models has an unknown phase type "${phaseType}" which will be ignored`,
+          message: `config.json: models has an unknown phase type "${String(maskIfSecret('', phaseType))}" which will be ignored`,
           remedy: adviseRemedy(`Valid phase types: ${[...VALID_PHASE_TYPES].join(', ')}`),
         });
       } else if (typeof tierValue !== 'string' || !VALID_TIERS.has(tierValue)) {
         diagnostics.push({
           code: 'W022',
           severity: SEVERITY.WARNING,
-          message: `config.json: models.${phaseType} has an invalid tier value ${JSON.stringify(tierValue)} which will be ignored`,
+          message: `config.json: models.${phaseType} has an invalid tier value ${JSON.stringify(maskIfSecret(`models.${phaseType}`, tierValue))} which will be ignored`,
           remedy: adviseRemedy(`Valid tiers: ${[...VALID_TIERS].join(', ')}`),
         });
       }
@@ -271,7 +275,7 @@ function checkW022(snapshot: PlanningSnapshot): Diagnostic[] {
     diagnostics.push({
       code: 'W022',
       severity: SEVERITY.WARNING,
-      message: `config.json: models is set to ${JSON.stringify(configModels)}, but must be an object mapping phase types to tiers — this value will be ignored`,
+      message: `config.json: models is set to ${JSON.stringify(maskIfSecret('models', configModels))}, but must be an object mapping phase types to tiers — this value will be ignored`,
       remedy: adviseRemedy('Set models to an object like {"planning": "sonnet"}, or remove the key to use profile defaults'),
     });
   }
@@ -312,13 +316,13 @@ function checkW029(snapshot: PlanningSnapshot): Diagnostic[] {
   ];
 }
 
-// ─── W034 — derived state.json still tracked by git (#5505 Case B) ──────────
+// ─── W035 — derived state.json still tracked by git (#5505 Case B) ──────────
 //
 // publishStateContract rewrites state.json at every boundary command and lists
 // it in .git/info/exclude, but an exclude cannot hide a tracked file: a copy
 // committed earlier is left modified, so /gsd-ship's clean-tree preflight
 // refuses. publishStateContract untracks such a copy itself (staged, file kept) when commit_docs
-// keeps planning in git and the repo owns the project; W034 reports the copies it left: a
+// keeps planning in git and the repo owns the project; W035 reports the copies it left: a
 // commit_docs false project, an enclosing repo, a user `!` rule, a `.gitignore` beside the copy that is a
 // symlink, not a regular file, over 1 MiB or holds an unstaged edit of the user's, a `.git/info/exclude`
 // that is a symlink or not a regular file, or a git call that failed.
@@ -328,42 +332,42 @@ function checkW029(snapshot: PlanningSnapshot): Diagnostic[] {
 
 // The message names at most this many tracked paths, each cut at this many characters; the
 // command keeps every path.
-const W034_MAX_PATHS = 5;
-const W034_MAX_NAME = 120;
+const W035_MAX_PATHS = 5;
+const W035_MAX_NAME = 120;
 
 // A tracked name is repository content and health output is read by agents and people: cut it,
 // escape control characters (sanitizeLabel) and format characters (Cf, U+2028/2029), which can
 // reorder the displayed path.
-function w034Label(name: string): string {
+function w035Label(name: string): string {
   const chars = [...name];
-  const cut = chars.length > W034_MAX_NAME ? `${chars.slice(0, W034_MAX_NAME).join('')}…` : name;
+  const cut = chars.length > W035_MAX_NAME ? `${chars.slice(0, W035_MAX_NAME).join('')}…` : name;
   return sanitizeLabel(cut).replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${(c.codePointAt(0) as number).toString(16)}}`);
 }
 
-/** The labels the W034 message names and how many tracked paths it leaves out (typed, so tests assert on values, not prose). */
-function w034Listing(paths: readonly string[]): { shown: string[]; more: number } {
-  return { shown: paths.slice(0, W034_MAX_PATHS).map(w034Label), more: Math.max(0, paths.length - W034_MAX_PATHS) };
+/** The labels the W035 message names and how many tracked paths it leaves out (typed, so tests assert on values, not prose). */
+function w035Listing(paths: readonly string[]): { shown: string[]; more: number } {
+  return { shown: paths.slice(0, W035_MAX_PATHS).map(w035Label), more: Math.max(0, paths.length - W035_MAX_PATHS) };
 }
 
-/** The one command W034 advises for these tracked paths; `remedy.args.paths` and `remedy.args.untrack` carry the paths and this command as typed values. */
-function w034UntrackCommand(paths: readonly string[]): string {
+/** The one command W035 advises for these tracked paths; `remedy.args.paths` and `remedy.args.untrack` carry the paths and this command as typed values. */
+function w035UntrackCommand(paths: readonly string[]): string {
   return `git --literal-pathspecs rm --cached --ignore-unmatch -- ${paths.map(quoteShellArg).join(' ')}`;
 }
 
-function checkW034(snapshot: PlanningSnapshot): Diagnostic[] {
+function checkW035(snapshot: PlanningSnapshot): Diagnostic[] {
   const field = snapshot.stateJsonTracked;
   // A listing git could not answer is not "nothing tracked": it stays silent like W029's unreadable scope.
   if (!field || field.scope !== SCOPE.COMPLETE || field.value.length === 0) return [];
   const paths = field.value;
-  const { shown, more } = w034Listing(paths);
+  const { shown, more } = w035Listing(paths);
   const listed = `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
-  const untrack = w034UntrackCommand(paths);
+  const untrack = w035UntrackCommand(paths);
   const advice = adviseRemedy(
     `From the project directory (the one holding \`.planning/\`), run \`${untrack}\` once in a POSIX shell (bash for the \`$'..'\` form) and commit the removal; the file stays on disk, and with commit_docs on GSD's .git/info/exclude entry keeps it ignored from then on. GSD runs this itself at the next boundary command when commit_docs is on, the repo owns the project, and neither the .gitignore beside the copy nor .git/info/exclude blocks it (a \`!\` rule of yours for the file, a symlink, a file that is not a regular file, a .gitignore over 1 MiB or with an edit of yours that is not staged)`,
   );
   return [
     {
-      code: 'W034',
+      code: 'W035',
       severity: SEVERITY.WARNING,
       message: `Tracked by git: ${listed}. state.json is a derived cache rewritten at every boundary command, so a tracked copy stays modified and /gsd-ship refuses the dirty tree`,
       remedy: { ...advice, args: { ...advice.args, paths, untrack, shown, more } },
@@ -375,7 +379,7 @@ function checkW034(snapshot: PlanningSnapshot): Diagnostic[] {
 
 const RULES: Rule[] = [
   { code: 'W003', severity: SEVERITY.WARNING, description: 'config.json not found', repairable: true, check: checkW003 },
-  { code: 'E005', severity: SEVERITY.ERROR, description: 'config.json parse error', repairable: false, check: checkE005 },
+  { code: 'E005', severity: SEVERITY.ERROR, description: 'config.json parse error, or not a JSON object', repairable: false, check: checkE005 },
   { code: 'W004', severity: SEVERITY.WARNING, description: 'config.json invalid field value', repairable: false, check: checkW004 },
   {
     code: 'W008',
@@ -435,12 +439,12 @@ const RULES: Rule[] = [
     check: checkW029,
   },
   {
-    code: 'W034',
+    code: 'W035',
     severity: SEVERITY.WARNING,
     description: 'Derived .planning/state.json is tracked by git, so each boundary command leaves it modified',
     repairable: false,
-    check: checkW034,
+    check: checkW035,
   },
 ];
 
-export = { RULES, w034Listing };
+export = { RULES, w035Listing };

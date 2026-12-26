@@ -363,6 +363,12 @@ const ALWAYS_REAL_OS = new Map([
       '(#4384/#4421); its win32 branch (drive letters, \\ separator) is unreachable on Linux. The test ' +
       "file's only content signal was a node-only spawnSync, which #6002 deliberately ignores.",
   ],
+  [
+    'tests/cli-surface-last-verbs.test.cjs',
+    'Checks that a refused call of a verb that writes or deletes changes nothing (#6090): git ' +
+      'worktrees, locks and paths under the resolved temp directory, with the sandbox home set through ' +
+      'withHome (no windows-env-var token in the file).',
+  ],
   // #6638: files whose real-OS run is the point, declared here because they build their env with
   // isolatedEnv(), which sets HOME and USERPROFILE without the `windows-env-var` token appearing in
   // the file. The sandbox home is what each one asserts against, so a Windows run is what proves it.
@@ -457,6 +463,12 @@ const ALWAYS_REAL_OS = new Map([
     'tests/commit-files-pathspec.test.cjs',
     'Drives real git staging, pathspec and sequencer behavior on real paths (--files values that start ' +
       'with a dash, assume-unchanged entries, sub-repos), where Windows git and path semantics differ.',
+  ],
+  // #5807: split from part 3, which keeps the one test whose text names a platform.
+  [
+    'tests/codex-config-agents-part-4.test.cjs',
+    'Runs the shipped Codex installer over user config.toml files with CRLF and multiline values; these ' +
+      'install-driving blocks ran on the Windows lane as part of codex-config-agents-part-3.test.cjs.',
   ],
 ]);
 
