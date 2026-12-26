@@ -227,7 +227,7 @@
   - [Review-Prompt Capability Contributions](#3997-review-prompt-capability-contributions)
   - [Advisor Pre-filter](#4795-advisor-pre-filter)
   - [Session Advisor Notice](#6208-session-advisor-notice)
-- [v1.26.0 Features](#v1260-features)
+- [v1.27.0 Features](#v1270-features)
   - [Code-Review Post Loop Point](#5745-code-review-post-loop-point)
 
 ---
@@ -4861,7 +4861,7 @@ See [Configuration: Claude Code session advisor](CONFIGURATION.md#claude-code-se
 
 ---
 
-## v1.26.0 Features
+## v1.27.0 Features
 
 ### 5745. Code-Review Post Loop Point
 
@@ -4873,7 +4873,7 @@ See [Configuration: Claude Code session advisor](CONFIGURATION.md#claude-code-se
 - REQ-CODE-REVIEW-POST-01: `loop render-hooks code-review:post --raw` resolves; the point is part of the generated host contract.
 - REQ-CODE-REVIEW-POST-02: The point renders once per ledger write. An unchanged, skipped or refused run renders nothing.
 - REQ-CODE-REVIEW-POST-03: Only `step` hooks run there. A failing hook records a warning and never blocks the phase.
-- REQ-CODE-REVIEW-POST-04: A capability declaring a hook at `code-review:post` must declare an `engines.gsd` range that excludes cores older than 1.26.0; the registry build enforces it.
+- REQ-CODE-REVIEW-POST-04: A capability declaring a hook at `code-review:post` must declare an `engines.gsd` range that excludes cores older than 1.27.0; the registry build enforces it.
 
 **Out of scope:** `gate` and `contribution` hooks at the point, and changes to the ledger format.
 

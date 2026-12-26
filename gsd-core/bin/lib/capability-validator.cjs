@@ -67,7 +67,7 @@ for (const entry of LOOP_HOST_CONTRACT) {
 // that declares a hook at such a point installs on an older core that rejects the point, so its
 // `engines.gsd` must EXCLUDE every older core (checked in validateAgainstContract). Additive-only:
 // a point never leaves this table, and a point from the original twelve never enters it.
-const POINT_MIN_ENGINE = Object.freeze({ 'review:pre': '1.23.0', 'code-review:post': '1.26.0' });
+const POINT_MIN_ENGINE = Object.freeze({ 'review:pre': '1.23.0', 'code-review:post': '1.27.0' });
 
 // Every released core line below the lowest introducing release, probed against `engines.gsd`.
 // A finite probe set, not a range-intersection proof (documented known limit, ADR-3997).

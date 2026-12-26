@@ -1116,14 +1116,14 @@ describe('#5745 code-review:post', () => {
   };
 
   test('a step at the point loads once the engine floor admits it; ship:pre may consume the ledger', (t) => {
-    const { capMap, errors } = load(t, '>=1.26.0');
+    const { capMap, errors } = load(t, '>=1.27.0');
     assert.deepEqual(errors, []);
     assert.strictEqual(buildRegistry(capMap).byLoopPoint['code-review:post'].steps.length, 1);
   });
 
   test('an engine range that admits cores without the point is rejected', (t) => {
-    const { errors } = load(t, '>=1.25.0');
-    // The >=1.26.0 case above loads clean, so this one error is the floor's.
+    const { errors } = load(t, '>=1.26.0');
+    // The >=1.27.0 case above loads clean, so this one error is the floor's.
     assert.strictEqual(errors.length, 1, JSON.stringify(errors));
   });
 
