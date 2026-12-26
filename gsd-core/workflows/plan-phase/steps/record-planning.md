@@ -24,7 +24,7 @@ PLAN_COUNT=$(gsd_run query find-phase ${GSD_WS:+--ws=${GSD_WS##* }} "${PHASE_NUM
 gsd_run query state.planned-phase ${GSD_WS:+--ws=${GSD_WS##* }} --phase "${PHASE_NUMBER}" --name "${PHASE_NAME}" --plans "${PLAN_COUNT}"
 ```
 
-On exit 1, 13b wrote nothing: report the error, have the user fix it and rerun `/gsd:plan-phase`.
+On a non-zero exit, 13b wrote nothing: report the error, have the user fix it and rerun `/gsd:plan-phase {phase_number} ${GSD_WS}`.
 
 Sets STATUS "Ready to execute" ("In progress" if begun), plan count, Last Activity.
 
