@@ -538,7 +538,7 @@ git commit -m "{type}({phase}-{plan}): {concise task description}
 - {key change 2}
 " -- ':(literal){step-2 path}'
 ```
-`--` commits only those paths' working-tree content, each one quoted as `':(literal){path}'` so `[` and `*` are not globs and a space does not split the path (a `'` in a path becomes `'\''`): list every step-2 path (removed ones; both paths of a rename); `git add` new files first.
+`--` commits only the listed paths: name every step-2 path (removed ones; both paths of a rename) as `':(literal){path}'` (`'` as `'\''`), and `git add` new files first.
 
 **5. Record hash:**
 - **Single-repo:** `TASK_COMMIT=$(git rev-parse --short HEAD)` — track for SUMMARY.
@@ -600,15 +600,12 @@ back, those deletions appear on the main branch, destroying prior-wave work (#20
     throwaway branch lives in the per-worktree branch namespace and never
     collides with sibling worktrees.
   - **Read-only inspection of another ref:** use `git show <ref>:<path>` to
-    print a file at any ref, or `git diff <ref> -- <path>` to compare. Neither
-    mutates `refs/stash` nor leaks state across worktrees.
+    print a file at any ref, or `git diff <ref> -- <path>` to compare.
 
 If you need to discard changes to a specific file you modified during this task, use:
 ```bash
 git checkout -- path/to/specific/file
 ```
-Never use blanket reset or clean operations that affect the entire working tree.
-
 To inspect what is untracked vs. genuinely new, use `git status --short` and evaluate each
 file individually. If a file appears untracked but is not part of your task, leave it alone.
 </destructive_git_prohibition>
