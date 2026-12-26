@@ -41,6 +41,9 @@ PR branch — `STATE.md` and `ROADMAP.md` included, not only the per-phase artif
 own `.planning/` is the one of the directory the command runs for. A `.planning/` directory of
 another project in the same repository counts as ordinary files.
 
+A top-level `pr_strict: true` also selects strict mode, but this check reads only the nested key, so
+use the `Mode:` line of the run to see the result.
+
 ## 3. Do the work normally
 
 Nothing about the phase loop changes. `/gsd-plan-phase` and `/gsd-execute-phase` commit planning
@@ -99,7 +102,7 @@ project's own `.planning/` that survived into the branch, and it must be `0`. `a
 | Summary line | Meaning | What to do |
 |---|---|---|
 | `Mode: strict` … `forbidden 0` | The guarantee held. | Push the `-pr` branch. |
-| `Mode: default` | `planning.pr_strict` did not resolve to `true`. | Re-run step 2; the key is read from the project's `.planning/config.json`, so check you are in the right project root. |
+| `Mode: default` | Neither `planning.pr_strict` nor a top-level `pr_strict` resolved to `true`. | Re-run step 2; the key is read from the project's `.planning/config.json`, so check you are in the right project root. |
 | `forbidden` greater than `0` | The filter did not remove everything it promised. | Do **not** push. This is a bug — report it with the listed paths. |
 | `<branch>-pr exists and is not merged into <target>` | The previous `-pr` branch is not merged yet, or it was merged on the remote and your local `<target>` is behind, or it was squash/rebase merged and the run could not confirm it. | If it was merged on the remote, update `<target>` (for example `git pull` on it) and re-run. Else run a printed command: re-anchor if it was merged (offered when a build is pending), or discard it. Then re-run. |
 | `<branch>-pr is merged into <target> but no longer holds the pending build` | The previous `-pr` branch was merged but was amended or rebased after the build, so the run cannot tell which commits were published. | Run a printed command: re-anchor if the build was published (offered when a build is pending), or discard it. Then re-run. |
