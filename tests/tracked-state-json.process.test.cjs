@@ -63,10 +63,10 @@ describe('state.json never dirties the tree, as real git judges it (#5505)', () 
     const result = runGsdTools(['validate', 'health'], cwd);
     const { warnings } = commitResult(result);
     assert.ok(Array.isArray(warnings), result.output);
-    return warnings.find((w) => w.code === 'W034');
+    return warnings.find((w) => w.code === 'W035');
   };
   // The same rule in-process: the CLI output flattens the remedy to prose, the diagnostic keeps typed `remedy.args`.
-  const w034Remedy = (cwd) => RULES.find((r) => r.code === 'W034').check(buildPlanningSnapshot(stubProjectContext(cwd)))[0].remedy.args;
+  const w035Remedy = (cwd) => RULES.find((r) => r.code === 'W035').check(buildPlanningSnapshot(stubProjectContext(cwd)))[0].remedy.args;
   // The CLI's JSON result.
   const commitResult = (c) => JSON.parse(c.output);
   // The user's final commit of one STATE.md edit; `--files` defaults to that file, pass `[]` for the default mode.
@@ -83,7 +83,7 @@ describe('state.json never dirties the tree, as real git judges it (#5505)', () 
     t.after(() => cleanup(tmpDir));
     // autocrlf=true would stage a CRLF rule file as LF and change what the carry check sees
     git(tmpDir, 'config', 'core.autocrlf', 'false');
-    // commit_docs false keeps GSD from touching the index, so a tracked copy stays tracked (what W034 reports)
+    // commit_docs false keeps GSD from touching the index, so a tracked copy stays tracked (what W035 reports)
     if (commitDocsOff) fs.writeFileSync(path.join(tmpDir, '.planning', 'config.json'), '{"commit_docs": false}\n');
     const dir = wsName ? path.join(tmpDir, '.planning', 'workstreams', wsName) : path.join(tmpDir, '.planning');
     fs.mkdirSync(dir, { recursive: true });
@@ -650,30 +650,30 @@ describe('state.json never dirties the tree, as real git judges it (#5505)', () 
     assert.strictEqual(git(tmpDir, 'status', '--porcelain'), '');
   });
 
-  test('w034NamesAnUnmergedStateJsonOnce', (t) => {
+  test('w035NamesAnUnmergedStateJsonOnce', (t) => {
     const { tmpDir } = boundary(t, { preTracked: true, commitDocsOff: true });
     const blob = git(tmpDir, 'rev-parse', 'HEAD:.planning/state.json').trim();
     git(tmpDir, 'rm', '-q', '--cached', '.planning/state.json');
     gitOrThrow(['update-index', '--index-info'], { cwd: tmpDir, input: [1, 2, 3].map((n) => `100644 ${blob} ${n}\t.planning/state.json\n`).join('') });
-    assert.deepStrictEqual(w034Remedy(tmpDir).paths, ['.planning/state.json']);
+    assert.deepStrictEqual(w035Remedy(tmpDir).paths, ['.planning/state.json']);
   });
 
-  test('caseBHealthW034NamesATrackedStateJsonABoundaryLeftModifiedAndIsSilentForAnUntrackedExcludedCopy', (t) => {
+  test('caseBHealthW035NamesATrackedStateJsonABoundaryLeftModifiedAndIsSilentForAnUntrackedExcludedCopy', (t) => {
     const { tmpDir, rel } = boundary(t, { wsName: 'ws1', preTracked: true, commitDocsOff: true });
     const p = `${rel}/state.json`;
     assert.strictEqual(git(tmpDir, 'status', '--porcelain', '--', p), ` M ${p}\n`, 'the boundary left the tracked copy modified');
     const warning = w034(tmpDir);
-    assert.ok(warning, 'validate health must report W034');
-    const args = w034Remedy(tmpDir);
+    assert.ok(warning, 'validate health must report W035');
+    const args = w035Remedy(tmpDir);
     assert.deepStrictEqual(args.paths, [p]);
     assert.strictEqual(args.untrack, `git --literal-pathspecs rm --cached --ignore-unmatch -- ${p}`);
 
     const fresh = boundary(t, { wsName: 'ws1' });
     assert.ok(fs.existsSync(path.join(fresh.tmpDir, p)), 'excluded copy is present');
-    assert.strictEqual(w034(fresh.tmpDir), undefined, 'an untracked, excluded copy raises no W034');
+    assert.strictEqual(w034(fresh.tmpDir), undefined, 'an untracked, excluded copy raises no W035');
   });
 
-  test('caseBW034PathsForANestedProjectAreRelativeToTheProjectDirectory', (t) => {
+  test('caseBW035PathsForANestedProjectAreRelativeToTheProjectDirectory', (t) => {
     const tmpDir = createTempGitProject();
     t.after(() => cleanup(tmpDir));
     const sub = path.join(tmpDir, 'sub');
@@ -683,9 +683,9 @@ describe('state.json never dirties the tree, as real git judges it (#5505)', () 
     git(tmpDir, 'add', '-A');
     git(tmpDir, 'commit', '-q', '-m', 'seed');
     const warning = w034(sub);
-    assert.ok(warning, 'validate health must report W034');
+    assert.ok(warning, 'validate health must report W035');
     // paths are relative to the project directory, not the repo root: that is what the "from the project directory" advice rests on
-    const args = w034Remedy(sub);
+    const args = w035Remedy(sub);
     assert.deepStrictEqual(args.paths, ['.planning/state.json']);
     assert.strictEqual(args.untrack, 'git --literal-pathspecs rm --cached --ignore-unmatch -- .planning/state.json');
   });
@@ -1594,7 +1594,7 @@ describe('state contract — real git ignores state.json via info/exclude (#5505
       publishStateContract(stubProjectContext(tmpDir));
       assert.strictEqual(fs.readFileSync(target, 'utf8'), '', 'the link target is untouched');
       assert.ok(isTracked(tmpDir), 'the copy stays tracked');
-      assert.deepStrictEqual(buildStateJsonTracked(stubProjectContext(tmpDir)).value, ['.planning/state.json'], 'W034 still names it');
+      assert.deepStrictEqual(buildStateJsonTracked(stubProjectContext(tmpDir)).value, ['.planning/state.json'], 'W035 still names it');
       // control: a plain rule file takes the migration
       fs.unlinkSync(rulePathOf(tmpDir));
       publishStateContract(stubProjectContext(tmpDir));

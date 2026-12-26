@@ -230,7 +230,7 @@ A teammate whose tracked copy is modified (the usual case) cannot pull that comm
 (`Your local changes ... would be overwritten by merge`): they run
 `git checkout -- <path>` (or stash) first, and the next boundary regenerates the
 file. `/gsd-health` (`validate health`) reports a copy GSD left tracked as warning
-`W034` with the exact command for the paths it found, e.g.
+`W035` with the exact command for the paths it found, e.g.
 `git --literal-pathspecs rm --cached --ignore-unmatch -- .planning/state.json`;
 `--repair` never runs it for you.
 

@@ -439,10 +439,10 @@ export function buildStateContract(ctx: ProjectContext, deps?: StateContractDeps
 }
 
 /**
- * #5505: untrack every tracked publish path (the set W034 lists), staged and with the file kept on
+ * #5505: untrack every tracked publish path (the set W035 lists), staged and with the file kept on
  * disk, then write and stage the committed `.gitignore` rule beside each. The index removal runs
  * first: when git refuses it (staged content that differs from both HEAD and the work tree) nothing
- * else was written and the copy stays tracked for W034 to name. A rule that cannot be written or
+ * else was written and the copy stays tracked for W035 to name. A rule that cannot be written or
  * staged rolls the removal back, so the next boundary retries. When that rollback fails too (one
  * `index.lock` blocks both), the removal stays staged with its rule written but not staged: the
  * next boundary finds that half-done state (a staged removal whose rule file holds our line and nothing

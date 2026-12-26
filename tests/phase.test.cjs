@@ -21667,10 +21667,10 @@ describe('phase remove: summary files stop the delete (#7521)', () => {
     const exclude = path.join(tmpDir, '.git', 'info', 'exclude');
     const read = () => (fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '');
     const before = read();
-    for (const name of ['a\nkept', 'a\rkept']) assert.strictEqual(excludeFromGit(tmpDir, name), false);
+    for (const name of ['a\nkept', 'a\rkept']) assert.strictEqual(excludeFromGit(tmpDir, tmpDir, name), false);
     assert.strictEqual(read(), before);
-    assert.strictEqual(excludeFromGit(tmpDir, 'leftover'), true);
-    assert.strictEqual(excludeFromGit(tmpDir, 'leftover'), true);
+    assert.strictEqual(excludeFromGit(tmpDir, tmpDir, 'leftover'), true);
+    assert.strictEqual(excludeFromGit(tmpDir, tmpDir, 'leftover'), true);
     assert.strictEqual(splitLines(read()).filter((line) => line === '/leftover').length, 1);
   });
 

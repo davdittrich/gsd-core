@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * The W034 remedy (#5505) run by a real shell. A process file because the advised command, as bash
+ * The W035 remedy (#5505) run by a real shell. A process file because the advised command, as bash
  * reads it, is the subject. The rule's own cases are in health-diagnostic-rules/config-validation.test.cjs.
  */
 
@@ -25,7 +25,7 @@ const { STATE_JSON_PATHSPECS, isStateJsonPublishPath } = require('../gsd-core/bi
 
 const ruleFor = (code) => RULES.find((r) => r.code === code);
 
-describe('W034 remedy under a real bash (#5505)', () => {
+describe('W035 remedy under a real bash (#5505)', () => {
   let restoreGitConfig;
   beforeEach(() => { restoreGitConfig = isolateGitConfigEnv(); });
   afterEach(() => restoreGitConfig());
@@ -34,19 +34,19 @@ describe('W034 remedy under a real bash (#5505)', () => {
   // does, not by its wording. The command is the typed `remedy.args.untrack`, built from `remedy.args.paths`.
   function runAdvisedThenListTracked(cwd, diagnostic) {
     const command = diagnostic.remedy.args.untrack;
-    const out = requireExited(runHook('-s', [], { interpreter: 'bash', input: command, cwd, env: isolatedEnv({ home: cwd }) }), 'W034 advised command');
+    const out = requireExited(runHook('-s', [], { interpreter: 'bash', input: command, cwd, env: isolatedEnv({ home: cwd }) }), 'W035 advised command');
     assert.equal(out.exitCode, 0, `the advised command runs: ${out.stderr}`);
     return gitOrThrow(['ls-files', '-z'], { cwd }).split('\0').filter(Boolean);
   }
 
-  test('W034 fires naming every tracked publish path, with an idempotent git rm --cached remedy', { skip: skipUnless('bash') }, (t) => {
-    const cwd = createTempGitProject('gsd-5505-w034-fire-');
+  test('W035 fires naming every tracked publish path, with an idempotent git rm --cached remedy', { skip: skipUnless('bash') }, (t) => {
+    const cwd = createTempGitProject('gsd-5505-w035-fire-');
     t.after(() => cleanup(cwd));
     commitJsonFiles(cwd, ['.planning/state.json', '.planning/workstreams/ws1/state.json']);
 
-    const diagnostics = ruleFor('W034').check(buildPlanningSnapshot(resolveProjectContext(cwd)));
+    const diagnostics = ruleFor('W035').check(buildPlanningSnapshot(resolveProjectContext(cwd)));
     assert.equal(diagnostics.length, 1);
-    assert.equal(diagnostics[0].code, 'W034');
+    assert.equal(diagnostics[0].code, 'W035');
     assert.equal(diagnostics[0].severity, SEVERITY.WARNING);
     assert.equal(diagnostics[0].remedy.action, REMEDY_ACTION.ADVISE);
     assert.deepEqual(diagnostics[0].remedy.args.shown, ['.planning/state.json', '.planning/workstreams/ws1/state.json']);
@@ -57,22 +57,22 @@ describe('W034 remedy under a real bash (#5505)', () => {
     runAdvisedThenListTracked(cwd, diagnostics[0]); // idempotent: --ignore-unmatch makes a rerun succeed
   });
 
-  test('W034 single-quotes a path the shell would split or expand, so the advised command pastes safely', { skip: skipUnless('bash') }, (t) => {
-    const cwd = createTempGitProject('gsd-5505-w034-quote-');
+  test('W035 single-quotes a path the shell would split or expand, so the advised command pastes safely', { skip: skipUnless('bash') }, (t) => {
+    const cwd = createTempGitProject('gsd-5505-w035-quote-');
     t.after(() => cleanup(cwd));
     commitJsonFiles(cwd, [".planning/my $proj's/state.json", ".planning/my $proj's/STATE.md"]);
 
-    const [diagnostic] = ruleFor('W034').check(buildPlanningSnapshot(resolveProjectContext(cwd)));
+    const [diagnostic] = ruleFor('W035').check(buildPlanningSnapshot(resolveProjectContext(cwd)));
     assert.deepEqual(runAdvisedThenListTracked(cwd, diagnostic), ['.planning/PROJECT.md', ".planning/my $proj's/STATE.md"], 'the path with a quote and a dollar sign was untracked, its sibling kept');
   });
 
-  test('W034 escapes control characters in a tracked name: the listing is escaped and the advised command untracks it', { skip: (!isFsLegalName('\n') && platformSkip('Windows rejects a newline in a file name')) || skipUnless('bash') }, (t) => {
-    const cwd = createTempGitProject('gsd-5505-w034-ctrl-');
+  test('W035 escapes control characters in a tracked name: the listing is escaped and the advised command untracks it', { skip: (!isFsLegalName('\n') && platformSkip('Windows rejects a newline in a file name')) || skipUnless('bash') }, (t) => {
+    const cwd = createTempGitProject('gsd-5505-w035-ctrl-');
     t.after(() => cleanup(cwd));
     commitJsonFiles(cwd, ['.planning/a\nb/state.json', '.planning/a\nb/STATE.md']);
 
-    const [diagnostic] = ruleFor('W034').check(buildPlanningSnapshot(resolveProjectContext(cwd)));
-    assert.equal(diagnostic.code, 'W034');
+    const [diagnostic] = ruleFor('W035').check(buildPlanningSnapshot(resolveProjectContext(cwd)));
+    assert.equal(diagnostic.code, 'W035');
     assert.equal(diagnostic.severity, SEVERITY.WARNING);
     assert.equal(diagnostic.remedy.action, REMEDY_ACTION.ADVISE);
     assert.deepEqual(diagnostic.remedy.args.shown, ['.planning/a\\nb/state.json'], 'the newline reaches the listing escaped');
@@ -81,15 +81,15 @@ describe('W034 remedy under a real bash (#5505)', () => {
 
   // Property: the quoted remedy argument is read back by bash as exactly the tracked name
   // (U+0080-U+009F as the UTF-8 bytes git tracks, C0/DEL, quotes and backslashes included).
-  test('W034 property: quoted remedy round-trips through bash', { skip: skipUnless('bash') }, (t) => {
-    const home = createTempDir('gsd-5505-w034-prop-');
+  test('W035 property: quoted remedy round-trips through bash', { skip: skipUnless('bash') }, (t) => {
+    const home = createTempDir('gsd-5505-w035-prop-');
     t.after(() => cleanup(home));
-    const bash = (script) => requireExited(runHook('-s', [], { interpreter: 'bash', input: script, env: isolatedEnv({ home }) }), 'W034 bash round-trip');
+    const bash = (script) => requireExited(runHook('-s', [], { interpreter: 'bash', input: script, env: isolatedEnv({ home }) }), 'W035 bash round-trip');
     const alphabet = ['a', 'Z', '0', ' ', "'", '\\', '"', '$', '\n', '\t', '\x1b', '\x7f', '\u0080', '\u0085', '\u009f', '\x01', 'é', '-', '/', '`', String.fromCodePoint(0x202e), String.fromCodePoint(0x200d), String.fromCodePoint(0x2028)];
     fc.assert(
       fc.property(fc.array(fc.constantFrom(...alphabet), { minLength: 1, maxLength: 8 }), (chars) => {
         const name = chars.join('');
-        const [diagnostic] = ruleFor('W034').check({ stateJsonTracked: { value: [name], scope: SCOPE.COMPLETE, reason: 'ok' } });
+        const [diagnostic] = ruleFor('W035').check({ stateJsonTracked: { value: [name], scope: SCOPE.COMPLETE, reason: 'ok' } });
         // A shell function stands in for git and prints the path argument bash parsed out of the advised command.
         // The script goes in on stdin: Windows re-quotes argv for a child process, which mangles a newline next to a backslash.
         const out = bash(`git() { shift 5; printf %s "$1"; }\n${diagnostic.remedy.args.untrack}`);
@@ -99,8 +99,8 @@ describe('W034 remedy under a real bash (#5505)', () => {
     );
   });
 
-  test('W034 remedy untracks exactly the tracked paths under bash', { skip: skipUnless('bash') }, (t) => {
-    const cwd = createTempGitProject('gsd-5505-w034-bash-');
+  test('W035 remedy untracks exactly the tracked paths under bash', { skip: skipUnless('bash') }, (t) => {
+    const cwd = createTempGitProject('gsd-5505-w035-bash-');
     t.after(() => cleanup(cwd));
     // '*' is a legal POSIX project name: unquoted-literal, its pathspec would also match the unrelated intel/state.json.
     // Names Windows rejects ('*', newline) run only where the filesystem accepts them.
@@ -109,7 +109,7 @@ describe('W034 remedy under a real bash (#5505)', () => {
     const rels = projects.flatMap((name) => [`.planning/${name}/state.json`, `.planning/${name}/STATE.md`]);
     commitJsonFiles(cwd, [...rels, '.planning/intel/state.json']); // intel/ holds no project marker: not a publish path
 
-    const [diagnostic] = ruleFor('W034').check(buildPlanningSnapshot(resolveProjectContext(cwd)));
+    const [diagnostic] = ruleFor('W035').check(buildPlanningSnapshot(resolveProjectContext(cwd)));
     const tracked = runAdvisedThenListTracked(cwd, diagnostic);
     assert.deepEqual(tracked.filter((f) => f.endsWith('/state.json')), ['.planning/intel/state.json'], `still tracked: ${tracked}`);
     assert.deepEqual(tracked.filter((f) => f.endsWith('/STATE.md')).sort(), rels.filter((f) => f.endsWith('/STATE.md')).sort());
@@ -117,7 +117,7 @@ describe('W034 remedy under a real bash (#5505)', () => {
   });
 });
 
-describe('W034 path grammar as real git reads it (#5505)', () => {
+describe('W035 path grammar as real git reads it (#5505)', () => {
   let restoreGitConfig;
   beforeEach(() => { restoreGitConfig = isolateGitConfigEnv(); });
   afterEach(() => restoreGitConfig());
@@ -125,14 +125,14 @@ describe('W034 path grammar as real git reads it (#5505)', () => {
   // Property: over every `.planning/<segments>/state.json` shape, git lists a path through the owner's
   // STATE_JSON_PATHSPECS exactly when the owner's matcher accepts it (every possible project directory
   // holds a marker, so only the path shape decides); the pathspecs and the matcher are one grammar.
-  test('W034 property: real git lists through STATE_JSON_PATHSPECS exactly what the matcher accepts', (t) => {
+  test('W035 property: real git lists through STATE_JSON_PATHSPECS exactly what the matcher accepts', (t) => {
     const names = ['p', 'workstreams', 'w'];
     const shapes = [[]];
     for (let depth = 1; depth <= 3; depth++) {
       for (const prefix of shapes.filter((s) => s.length === depth - 1)) for (const n of names) shapes.push([...prefix, n]);
     }
     const candidates = shapes.map((s) => ['.planning', ...s, 'state.json'].join('/'));
-    const cwd = createTempGitProject('gsd-5505-w034-grammar-');
+    const cwd = createTempGitProject('gsd-5505-w035-grammar-');
     t.after(() => cleanup(cwd));
     fc.assert(
       fc.property(fc.subarray(candidates), (chosen) => {

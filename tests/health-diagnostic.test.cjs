@@ -620,7 +620,7 @@ describe('health repair — GSD_PROJECT scoping (#3749)', () => {
   });
 });
 
-// ─── W035 remedy (#5505): shell quoting (the pasted command runs in health-diagnostic-w034.process.test.cjs) ──
+// ─── W035 remedy (#5505): shell quoting (the pasted command runs in health-diagnostic-w035.process.test.cjs) ──
 
 describe('W035 remedy quoting (#5505)', () => {
 
