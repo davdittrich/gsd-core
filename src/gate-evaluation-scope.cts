@@ -444,9 +444,9 @@ const NO_SHOW_SIGNATURE = '--no-show-signature';
 function stdoutOrThrow(result: SpawnResultOutput, args: readonly string[]): string {
   if (result.timedOut) throw new ScopeUnreadable('git-timeout');
   if (result.exitCode === 127) throw new ScopeUnreadable('git-unavailable');
-  // A spawn error (cut output included: ENOBUFS can arrive with exit 0) or a signal kill: `execGit` reports exit 1 for
-  // it, which is also git's "no". It carries no exit
-  // status here, so no caller can read it as an answer (#7317).
+  // A spawn error (cut output included: ENOBUFS can arrive with exit 0) or a signal kill. `execGit` reports exit 1 when
+  // the child has no status, which is also git's "no". This throw carries no exit status, so no caller can read it as
+  // an answer (#7317).
   if (result.error || result.signal) throw new ScopeUnreadable(`git-failed:${gitSubcommand(args)}:did-not-finish`);
   if (result.exitCode !== 0) throw new ScopeUnreadable(`git-failed:${gitSubcommand(args)}`, result.exitCode);
   return result.stdout;
