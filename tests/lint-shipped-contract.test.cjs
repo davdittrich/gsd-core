@@ -583,6 +583,15 @@ describe('#7474 binding forms (matrix T10-T13)', () => {
     ]) assert.deepEqual(withPart({ 'gsd-core/workflows/a.md': mention }), own, mention);
   });
 
+  test('T13: a part may call a function it takes from the caller; a loader that does not define it has the finding', () => {
+    const calls = `From the caller: \`_to\`.\n\n${fence('_to git')}`;
+    const loader = (body) => ({ [PART]: calls, 'gsd-core/workflows/a.md': `${body}${load}` });
+    const r7 = lint().RULES.find((r) => r.id === 'R7').check({ files: [{ file: PART, text: calls }], gsdFiles: new Map() });
+    assert.deepEqual(r7, []);
+    assert.deepEqual(r4(loader(fence('_to() { "$@"; }'))), []);
+    assert.deepEqual(r4(loader('')), ['gsd-core/workflows/a.md:1 _to']);
+  });
+
   test('T13: a part may hand a name on to the part it loads', () => {
     const inner = 'gsd-core/workflows/a/steps/q.md';
     assert.deepEqual(r4({

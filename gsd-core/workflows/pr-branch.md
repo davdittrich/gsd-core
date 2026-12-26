@@ -164,6 +164,9 @@ PR_BRANCH_TIP=$(git rev-parse -q --verify "refs/heads/$PR_BRANCH")
 # shq STR — STR shell-quoted for printed commands.
 shq() { case "$1" in ''|*[!A-Za-z0-9._/@%+=:,-]*) printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")" ;; *) printf %s "$1" ;; esac; }
 
+# BASE bounds every commit range below: the last published tip when still an ancestor, else the published copies
+# of a rewritten history (one sha per line of work), else $TARGET. Ranges end at $TIP, the tip that gets recorded.
+BASE="$TARGET_SHA"
 # _to CMD... — CMD capped at ${TO:-10}s by gsd_run run-with-timeout; walks use TO=60.
 # Lookups get 10s; walks get 60s, over 10x the worst durations in docs/research/data/2026-12-15-pr-branch-timeout-evidence.tsv.
 _to() { gsd_run run-with-timeout "${TO:-10}" -- "$@"; }
@@ -175,14 +178,12 @@ rel() { P=$(git rev-parse --show-prefix 2>/dev/null) awk 'BEGIN{p=ENVIRON["P"]} 
 # picked SHA — rc 0 when the pick step would pick SHA, or its lookup fails.
 picked() { local F; F=$(set -o pipefail; _to git diff-tree --root -z --no-commit-id --name-only -r "$1" | LC_ALL=C tr '\0' '\n' | rel) || return 0; [ -n "$F" ] && { grep -qv '^\.planning/' <<<"$F" || { [ "$PR_STRICT" != true ] && grep -Eq "$STRUCTURAL_RE" <<<"$F"; }; }; }
 
-# BASE bounds every commit range below: the last published tip when still an ancestor, else the published copies
-# of a rewritten history (one sha per line of work), else $TARGET. Ranges end at $TIP, the tip that gets recorded.
-BASE="$TARGET_SHA"
 PENDING_TIP=$(git rev-parse -q --verify "$PENDING_REF")
 MARKER_TIP=$(git rev-parse -q --verify "$MARKER_REF")
 # The published-state template settles these when an earlier publish left a ref or a -pr branch.
 PR_BRANCH_MERGED=
 PENDING_VERDICT=
+DISCARD_PENDING=
 LOOKUP_FAILED=
 KEEP=
 settle_pending() { :; }

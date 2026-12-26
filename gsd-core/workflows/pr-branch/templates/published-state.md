@@ -3,10 +3,12 @@
 Read this from `pr-branch.md` (step `detect_state`) only when an earlier publish left a `refs/gsd/pr-built*` ref, a `refs/gsd/pr-published` ref or a `-pr` branch. A first publish has none and never loads it.
 Run the block in the same shell as the preconditions block: it uses their variables and helpers (`_to`, `shq`, `picked`) and defines the lookup helpers `_lk` and `_lkv`. It sets `PR_BRANCH_MERGED`, `PENDING_VERDICT`, `settle_pending` and `BASE`, or stops with exit 1 when a lookup fails.
 
+From the caller: `_to`, `shq`, `picked`, `TARGET_SHA`, `PR_BRANCH`, `PR_BASE`, `PR_BRANCH_TIP`, `PENDING_REF`, `PENDING_TIP`, `PR_TIP_REF`, `MARKER_REF`, `MARKER_TIP`, `CUR`, `FILTER_PATHS`, `PR_MODE`, `_T`, `_B`, `_P`.
+
 ```bash
 # _lk CMD... — _to CMD...; a status outside 0 and $LK_OK (a timeout, a git error, a missing tool) sets LOOKUP_FAILED.
 # A failed lookup is no verdict: the caller stops instead of dropping the pending build. LK_OK names the answers (1 for is-ancestor).
-_lkset() { case " 0 $LK_OK " in *" $1 "*) ;; *) LOOKUP_FAILED=1 ;; esac; }
+_lkset() { case " 0 ${LK_OK-} " in *" $1 "*) ;; *) LOOKUP_FAILED=1 ;; esac; }
 _lk() { local _lkrc; _to "$@"; _lkrc=$?; _lkset "$_lkrc"; return $_lkrc; }
 # _lkv VAR CMD... — _lk CMD..., its output (one trailing newline cut) in VAR; run in this shell so LOOKUP_FAILED survives.
 # The status rides in the captured text, so no temp file outlives a kill.
@@ -60,7 +62,7 @@ if [ -n "$PENDING_TIP" ]; then
   elif [ -n "$PR_BRANCH_TIP" ] && LK_OK=1 _lk git merge-base --is-ancestor "$PR_BUILT_TIP" "$PR_BRANCH_TIP" 2>/dev/null; then BUILT_MERGED=$PR_BRANCH_MERGED; fi
   # settle_pending applies the verdict once no refusal can follow.
   if [ -n "$BUILT_MERGED" ]; then PENDING_VERDICT=promote
-  elif [ -n "$PR_BRANCH_MERGED" ] && { _lkv _ahead git rev-list --count "$PR_BRANCH_TIP" --not "$PR_BUILT_TIP" 2>/dev/null; [ "$_ahead" != 0 ]; }; then PENDING_VERDICT=unproven
+  elif [ -n "$PR_BRANCH_MERGED" ] && { _lkv _ahead git rev-list --count "$PR_BRANCH_TIP" --not "$PR_BUILT_TIP" 2>/dev/null; [ "${_ahead-}" != 0 ]; }; then PENDING_VERDICT=unproven
   else PENDING_VERDICT=drop
   fi
   # A pending build at or behind a marker that was re-anchored by hand is stale, whatever its verdict: drop it, so neither the marker nor BASE moves back.
