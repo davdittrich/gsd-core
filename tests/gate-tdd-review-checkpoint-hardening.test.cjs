@@ -386,7 +386,8 @@ describe('#5354 tdd review checkpoint after a squash', () => {
     const root = workspace(['app']);
     const app = path.join(root, 'app');
     git(app, 'commit', '-q', '--allow-empty', '--cleanup=verbatim', '-m', audit([[RED, GREEN]]));
-    w(root, 'big.txt', `chore: big\n\n## TDD Audit\n\n${'x'.repeat(2 * 1024 * 1024)}\n`);
+    // Short lines: `git log --grep` runs past the git timeout on one line of this size.
+    w(root, 'big.txt', `chore: big\n\n## TDD Audit\n\n${`${'x'.repeat(127)}\n`.repeat(16 * 1024)}`);
     git(app, 'commit', '-q', '--allow-empty', '-F', path.join(root, 'big.txt'));
     assert.equal(run(root).payload.rows[0].status, TDD_ROW_STATUS.PASS);
   });
