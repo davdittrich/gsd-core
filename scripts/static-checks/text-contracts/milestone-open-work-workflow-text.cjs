@@ -56,7 +56,10 @@ function auditStep(md) {
   if (!isDeepStrictEqual(fields, WOULD_REFUSE_FIELDS)) return `the open_work item of the step-6 YAML has ${fields.join(', ')}`;
   // The block recomputes GSD_WS (shell state does not persist), so the preview gates the audited workstream.
   const run = splitLines(String(extractFencedBlock(step, 'bash')));
-  if (!run[0].endsWith("<<'GSD_ARGS_END' || true") || run[1] !== '$ARGUMENTS' || !run[4]?.startsWith('GSD_WS=') || run[5] !== 'PREVIEW=$(gsd_run query milestone complete {version} --dry-run --check-gates ${GSD_WS:+--ws=${GSD_WS##* }})' || run[6] !== UNWRAP) return 'step 5.6 must run the close dry-run with --check-gates and the audited workstream';
+  // The parse line and its stop equal those of the file's first step, which the --ws tests pin.
+  const lines = splitLines(md);
+  const at = lines.findIndex((l) => l.startsWith('GSD_WS='));
+  if (!run[0].endsWith("<<'GSD_ARGS_END' || true") || run[1] !== '$ARGUMENTS' || !isDeepStrictEqual(run.slice(4, 6), lines.slice(at, at + 2)) || run[6] !== 'PREVIEW=$(gsd_run query milestone complete {version} --dry-run --check-gates ${GSD_WS:+--ws=${GSD_WS##* }})' || run[7] !== UNWRAP) return 'step 5.6 must run the close dry-run with --check-gates and the audited workstream';
   const start = spans.indexOf('reason');
   if (!isDeepStrictEqual(spans.slice(start, start + MAPPING_SPANS.length), MAPPING_SPANS)) return `the mapping of a gate_warnings entry to open_work is not ${MAPPING_SPANS.join(', ')}`;
   return true;
