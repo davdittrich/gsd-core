@@ -913,7 +913,7 @@ After agent completes successfully, verify REVIEW.md was created and has valid s
 REVIEW_PATH="${PHASE_DIR}/${PADDED_PHASE}-REVIEW.md"
 HAS_STATUS=""
 # #6916: equal to the newest pass archive = not replaced.
-if cmp -s "$REVIEW_PATH" "$(printf '%s\n' "$PHASE_DIR/${PADDED_PHASE}-REVIEW.pass-"*.md | sort -V | tail -n1)"; then
+if cmp -s "$REVIEW_PATH" "$(shopt -s nullglob 2>/dev/null || setopt NULL_GLOB; printf '%s\n' "$PHASE_DIR/${PADDED_PHASE}-REVIEW.pass-"*.md | sort -V | tail -n1)"; then
   HAS_STATUS=stale
   echo "Error: ${REVIEW_PATH} not replaced; not committing, no fix."
 elif [ -f "${REVIEW_PATH}" ]; then

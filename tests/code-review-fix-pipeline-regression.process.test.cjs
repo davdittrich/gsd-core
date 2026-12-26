@@ -1517,14 +1517,14 @@ describe('#6916 — --auto stops on a re-review that did not replace REVIEW.md',
   });
 
   // One fence of `step`, run in a fresh shell; gsd_run records each commit's arguments in `commits`.
-  function commitsOf(dir, src, step, marker, override) {
+  function commitsOf(dir, src, step, marker, override, interpreter = 'bash') {
     const commits = path.join(dir, 'commits');
     const fence = stepFences(fs.readFileSync(src, 'utf8'), step).find((f) => f.includes(marker));
     const env = isolatedEnv({ home: dir, override: { COMMIT_DOCS: 'true', ...override, COMMITS: commits } });
     const script = `gsd_run() { [ "$2" != commit ] || printf '%s\\n' "$@" >> "$COMMITS"; }\n${fence}`;
-    const r = runHook('-c', [script], { interpreter: 'bash', env });
+    const r = runHook('-c', [script], { interpreter, env });
     requireExited(r, step);
-    return { exitCode: r.exitCode, committed: fs.existsSync(commits) ? splitLines(fs.readFileSync(commits, 'utf8')) : [] };
+    return { exitCode: r.exitCode, stderr: r.stderr, committed: fs.existsSync(commits) ? splitLines(fs.readFileSync(commits, 'utf8')) : [] };
   }
 
   test('commit_fix_report leaves an unverified REVIEW.md out of the commit', { skip: BASH_SKIP }, (t) => {
@@ -1568,6 +1568,15 @@ describe('#6916 — --auto stops on a re-review that did not replace REVIEW.md',
       assert.deepStrictEqual([r.exitCode, r.committed.includes(path.join(dir, '01-REVIEW.md'))], [stale ? 1 : 0, !stale]);
     });
   }
+
+  test('a first review runs under zsh with no pass archive (real zsh)', { skip: ZSH_SKIP }, (t) => {
+    const dir = createTempDir('gsd-6916-');
+    t.after(() => cleanup(dir));
+    fs.writeFileSync(path.join(dir, '01-REVIEW.md'), '---\nstatus: issues_found\n---\n');
+    const src = path.join(path.dirname(WORKFLOW_PATH), 'code-review.md');
+    const r = commitsOf(dir, src, 'commit_review', 'HAS_STATUS=', { PHASE_DIR: dir, PADDED_PHASE: '01' }, 'zsh');
+    assert.deepStrictEqual([r.stderr, r.committed.includes(path.join(dir, '01-REVIEW.md'))], ['', true]);
+  });
 
   test('a marker left by an interrupted run does not taint a converged loop', { skip: BASH_SKIP }, (t) => {
     assert.strictEqual(presented(runLoop(t, '---\nstatus: clean\n---\n', true).dir), true);
