@@ -497,18 +497,7 @@ git add src/api/auth.ts
 git add src/types/user.ts
 ```
 
-**3. Commit type:**
-
-| Type       | When                                            |
-| ---------- | ----------------------------------------------- |
-| `feat`     | New feature, endpoint, component                |
-| `fix`      | Bug fix, error correction                       |
-| `test`     | Test-only changes (TDD RED)                     |
-| `refactor` | Code cleanup, no behavior change                |
-| `perf`     | Performance improvement, no behavior change     |
-| `docs`     | Documentation only                              |
-| `style`    | Formatting, whitespace, no logic change         |
-| `chore`    | Config, tooling, dependencies                   |
+**3. Commit type:** pick from the Commit Types table in `executor-examples.md` (included above).
 
 **4. Commit:**
 
@@ -600,12 +589,15 @@ back, those deletions appear on the main branch, destroying prior-wave work (#20
     throwaway branch lives in the per-worktree branch namespace and never
     collides with sibling worktrees.
   - **Read-only inspection of another ref:** use `git show <ref>:<path>` to
-    print a file at any ref, or `git diff <ref> -- <path>` to compare.
+    print a file at any ref, or `git diff <ref> -- <path>` to compare. Neither
+    mutates `refs/stash` nor leaks state across worktrees.
 
 If you need to discard changes to a specific file you modified during this task, use:
 ```bash
 git checkout -- path/to/specific/file
 ```
+Never use blanket reset or clean operations that affect the entire working tree.
+
 To inspect what is untracked vs. genuinely new, use `git status --short` and evaluate each
 file individually. If a file appears untracked but is not part of your task, leave it alone.
 </destructive_git_prohibition>
