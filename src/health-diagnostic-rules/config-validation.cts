@@ -369,7 +369,7 @@ function checkW035(snapshot: PlanningSnapshot): Diagnostic[] {
     {
       code: 'W035',
       severity: SEVERITY.WARNING,
-      message: `Tracked by git: ${listed}. state.json is a derived cache rewritten at every boundary command, so a tracked copy stays modified and /gsd-ship refuses the dirty tree`,
+      message: `Tracked by git: ${listed}. state.json is a derived cache rewritten at every boundary command, so a tracked copy stays modified and the ship step refuses the dirty tree`,
       remedy: { ...advice, args: { ...advice.args, paths, untrack, shown, more } },
     },
   ];
