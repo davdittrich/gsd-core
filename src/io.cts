@@ -421,6 +421,9 @@ const ERROR_REASON = Object.freeze({
   CONFIG_DEFAULTS_WRITE_FAILED: 'config_defaults_write_failed',
   CONFIG_DEFAULTS_LOCK_UNAVAILABLE: 'config_defaults_lock_unavailable',
   CONFIG_DEFAULTS_LOCK_RELEASE_FAILED: 'config_defaults_lock_release_failed',
+  // #7517: the lock that guards a .planning file could not be taken: a running process holds it, it cannot be
+  // read, or it cannot be created. Nothing is written.
+  LOCK_UNAVAILABLE: 'lock_unavailable',
   // SDK / gsd-tools dispatch
   SDK_FAIL_FAST: EXIT_ENVELOPE_REASON,
   SDK_UNKNOWN_COMMAND: 'sdk_unknown_command',
@@ -601,6 +604,16 @@ function formatDiagnosticToken(value: string): string {
 }
 
 /**
+ * A value from argv for a message that prints it bare or inside quotes of its own: unchanged, unless it
+ * holds a control or invisible character, which is then shown escaped. A quote or a backslash (a
+ * Windows path) does not change it.
+ */
+function printableArg(value: string): string {
+  const escaped = formatDiagnosticToken(value).slice(1, -1);
+  return escaped.replace(/\\(["\\])/g, '$1') === value ? value : escaped;
+}
+
+/**
  * Map an ERROR_REASON wire value onto a declared outcome name (#3912,
  * ADR-3889 §4). Closed over the 27-member enum: every reason gets an
  * explicit entry below, so a 28th member added without a mapping falls
@@ -653,6 +666,7 @@ const REASON_TO_OUTCOME: Readonly<Record<string, string>> = Object.freeze({
   [ERROR_REASON.CONFIG_DEFAULTS_WRITE_FAILED]: 'UNAVAILABLE',
   [ERROR_REASON.CONFIG_DEFAULTS_LOCK_UNAVAILABLE]: 'UNAVAILABLE',
   [ERROR_REASON.CONFIG_DEFAULTS_LOCK_RELEASE_FAILED]: 'UNAVAILABLE',
+  [ERROR_REASON.LOCK_UNAVAILABLE]: 'UNAVAILABLE',
   [ERROR_REASON.PHASE_NOT_FOUND]: 'UNAVAILABLE',
   [ERROR_REASON.PHASE_VERIFICATION_INCOMPLETE]: 'UNAVAILABLE',
   [ERROR_REASON.PHASE_PLAN_COVERAGE_INCOMPLETE]: 'UNAVAILABLE',
@@ -761,6 +775,7 @@ export = {
   error,
   writeUsageRefusal,
   formatDiagnosticToken,
+  printableArg,
   INVISIBLE_OR_BIDI_RE,
   escapeInvisible,
   captureStdoutSyncWrites,
