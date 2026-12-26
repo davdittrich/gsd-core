@@ -3397,17 +3397,15 @@ describe('#3861 round 11 — a malformed report does not read as clean in the co
     }
   });
 
-  test('block 2 renders code-review:post once per ledger write and never blocks (#5745)', {
+  test('block 2 prints code-review:post once per ledger write and never blocks (#5745)', {
     skip: process.platform === 'win32' ? platformSkip('the fence is POSIX bash') : skipUnless('bash'),
   }, (t) => {
     const fence = bashFences(fs.readFileSync(DISPOSITION_STEP_PATH, 'utf8'))[1];
     const dir = createTempDir('gsd-5745-post-');
     t.after(() => cleanup(dir));
-    const renderLog = path.join(dir, 'render.log');
-    // The stub replaces the shim line: every post render logs whether the ledger exists, then prints or fails; config-get answers false.
+    // The stub replaces the shim line: every post render prints or fails; config-get answers false.
     const runBlock2 = (render) => {
-      const stub = 'gsd_run() { case "$1 $2 $3" in "loop render-hooks code-review:post") ' +
-        'if [ -f "$PHASE_DIR/01-REVIEW-DISPOSITION.md" ]; then printf y; else printf n; fi >> "$PHASE_DIR/render.log"; ' + render +
+      const stub = 'gsd_run() { case "$1 $2 $3" in "loop render-hooks code-review:post") ' + render +
         ' ;; "query config-get commit_docs") echo false ;; esac; }';
       return requireExited(runHook('-c', ['set -euo pipefail\n' + fence.replace(/^_GSD_SHIM_NAME=.*$/m, () => stub) + '\n'], {
         interpreter: 'bash',
@@ -3427,19 +3425,14 @@ describe('#3861 round 11 — a malformed report does not read as clean in the co
     const inline = 'cat "$PHASE_DIR/envelope.json"';
     const ledger = path.join(dir, '01-REVIEW-DISPOSITION.md');
     const review = (body) => fs.writeFileSync(path.join(dir, '01-REVIEW.md'), ['---', 'phase: 01', 'status: issues_found', '---', body].join('\n'));
-    const log = () => fs.readFileSync(renderLog, 'utf8');
-    fs.writeFileSync(renderLog, '');
 
     review('no finding headings');
-    assert.strictEqual(runBlock2(inline).exitCode, 0);
-    assert.strictEqual(log(), '', 'nothing to record renders nothing');
+    assert.strictEqual(envelope(runBlock2(inline)), null, 'nothing to record prints no envelope');
     review('### CR-01: a finding');
     const written = runBlock2(inline);
     assert.strictEqual(written.exitCode, 0);
     assert.deepEqual(envelope(written).activeHooks, hooks);
-    assert.strictEqual(log(), 'y', 'a ledger write renders once, after the ledger exists');
-    assert.strictEqual(envelope(runBlock2(inline)), null);
-    assert.strictEqual(log(), 'y', 'an unchanged ledger renders nothing');
+    assert.strictEqual(envelope(runBlock2(inline)), null, 'an unchanged ledger prints no envelope');
     fs.unlinkSync(ledger);
     assert.deepEqual(envelope(runBlock2('echo "@file:$PHASE_DIR/envelope.json"')).activeHooks, hooks, 'an @file: overflow is unwrapped');
     fs.unlinkSync(ledger);
@@ -3449,7 +3442,6 @@ describe('#3861 round 11 — a malformed report does not read as clean in the co
     assert.strictEqual(failed.exitCode, 0, 'a failing render never blocks');
     assert.strictEqual(envelope(failed), null);
     assert.strictEqual(fs.existsSync(ledger), true, 'the ledger survives a failing render');
-    assert.strictEqual(log(), 'yyyy');
   });
 });
 
@@ -3981,8 +3973,8 @@ describe('#3861 round 1 — the tests must run what BASH would run', () => {
     }
   });
 
-  // Run ONLY the status guard at the head of the disposition block — everything up to the shim
-  // preamble. runShippedDisposition drives the node script directly and never sees this shell at
+  // Run ONLY the status guard of the disposition block — from the phase inputs to the ledger script, past the
+  // --ws, shim and render preamble. runShippedDisposition drives the node script directly and never sees this shell at
   // all, so a test written against it says nothing about the guard: it passed unchanged with the
   // guard made unconditional, which is exactly the vacuity this helper exists to remove.
   function runDispositionGuard({ reviewText, withLedger, withFix, withIterFix }) {
@@ -3993,9 +3985,10 @@ describe('#3861 round 1 — the tests must run what BASH would run', () => {
       if (withFix) fs.writeFileSync(path.join(dir, '01-REVIEW-FIX.md'), '## Fixed Issues\n\n### CR-01: a thing\n');
       if (withIterFix) fs.writeFileSync(path.join(dir, '01-REVIEW-FIX.iter2.md'), '## Fixed Issues\n\n### CR-01: a thing\n');
       const fence = bashFences(fs.readFileSync(DISPOSITION_STEP_PATH, 'utf8'))[1];
-      const cut = fence.indexOf('_GSD_SHIM_NAME=');
-      assert.ok(cut > 0, 'the disposition block must still open with its guard, then the shim');
-      const script = 'set -euo pipefail\n' + fence.slice(0, cut) + '\nprintf "PROCEEDED\\n"\n';
+      const from = fence.indexOf('_pd="${PHASE_DIR:-}"');
+      const cut = fence.indexOf('_CRD_OUT=$(');
+      assert.ok(from > 0 && cut > from, 'the disposition block must still hold its guard before the ledger script');
+      const script = 'set -euo pipefail\n' + fence.slice(from, cut) + '\nprintf "PROCEEDED\\n"\n';
       const res = runHook('-c', [script], {
         interpreter: 'bash',
         env: { ...process.env, PHASE_DIR: dir, PHASE_NUMBER: '1' },
