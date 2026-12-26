@@ -5320,7 +5320,12 @@ describe('#5320 planned-phase and advance-plan read the same plan position', () 
     if (s.kind === 'N') return `${s.n}${s.rest}`;
     return `${s.n} of ${s.kind === 'NofM' ? s.m : '?'}${s.rest}`;
   };
-  const adv = (content) => transitionCore(content, { kind: 'advancePlan' }, deps).data;
+  // #7460: advance-plan takes the position from the plan files. One plan more than the recorded total makes
+  // it report the total and position it read from STATE.md.
+  const adv = (content, total) => transitionCore(content, {
+    kind: 'advancePlan',
+    disk: { state: 'position', dir: '19-tbd', ordinal: 1, total, planName: '19-01-PLAN.md', openPlans: [], blocked: [] },
+  }, deps).data;
 
   test('refusal reason, written position and untouched Total path match the oracle for generated values', () => {
     fc.assert(
@@ -5356,8 +5361,8 @@ describe('#5320 planned-phase and advance-plan read the same plan position', () 
           if (r.data?.refused?.reason !== want) return false;
           if (want !== undefined) return r.content === content && r.updated.length === 0;
           if (readRecordedPlanTotal(r.content) !== count) return false;
-          const after = adv(r.content);
-          return after.error === undefined && after.total_plans === count && (after.previous_plan ?? after.current_plan) === (newPhase ? 0 : recorded);
+          const after = adv(r.content, count + 1);
+          return after.error === undefined && after.previous_total === count && after.previous_plan === (newPhase ? 0 : recorded);
         },
       ),
       { numRuns: 400 },

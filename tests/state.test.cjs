@@ -5755,7 +5755,7 @@ describe('state planned-phase command', () => {
 
   test('#5320: legacy Current Plan-only STATE.md records --plans and stays advanceable', () => {
     writeTbdPlanFixture(['Phase: 19', 'Current Plan: 1', 'Status: Ready']);
-    seedTbdPlanFiles();
+    const phaseDir = seedTbdPlanFiles();
 
     const planned = runGsdTools(['state', 'planned-phase', '--phase', '19', '--name', 'Tbd', '--plans', '3'], tmpDir);
     assert.ok(planned.success, `planned-phase failed: ${planned.error}`);
@@ -5767,6 +5767,7 @@ describe('state planned-phase command', () => {
     assert.strictEqual(Number(frontmatterLib.extractFrontmatter(after).current_phase), 19);
     assert.strictEqual(fieldAt('Phase', after), '19 (Tbd) — READY TO EXECUTE');
 
+    fs.writeFileSync(path.join(phaseDir, '19-01-SUMMARY.md'), '# Summary\n');
     const adv = runGsdTools(['state', 'advance-plan'], tmpDir);
     assert.ok(adv.success, `advance-plan failed: ${adv.error}`);
     assert.strictEqual(fieldAt('Current Plan'), '2 of 3 in current phase');
