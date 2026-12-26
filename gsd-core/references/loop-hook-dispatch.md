@@ -102,7 +102,7 @@ Dispatch the referenced unit. Exactly one of `ref.skill`, `ref.agent`, or `ref.c
 
   Before splicing any phase value into a command, check it in-context against
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`; on a miss pass none. Never substitute an empty string
-  for a missing token:
+  for a missing token. Set `PHASE_NUMBER` in the command block to the value the table names:
 
   ```bash
   # you fill the placeholders from the envelope; give GSD_WS the value your render call used
