@@ -11,7 +11,7 @@ consumes: REVIEW.md
 # `code_review_gate` — report the review and record a per-finding disposition
 
 Read and executed by the `code_review_gate` step of `execute-phase/steps/verify-phase-goal.md` (the shared verification action `execute-phase.md`'s `verify_phase_goal` runs), immediately after code review
-returns. It consumes `PHASE_DIR`, `PHASE_NUMBER` and, when the caller set it, `GSD_WS`, and derives everything else.
+returns. It consumes `PHASE_DIR` and `PHASE_NUMBER` and derives everything else.
 
 It lives here rather than inline in the parent because `execute-phase.md` sits against two size
 ceilings — the XL hard cap in `tests/workflow-size-budget.test.cjs` and the frozen ADR-857

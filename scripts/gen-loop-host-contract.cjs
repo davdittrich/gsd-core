@@ -52,7 +52,7 @@ const STEP_WORKFLOWS = [
     ],
   },
   { file: 'verify-work.md',   step: 'verify' },
-  // #5745: the code-review disposition step; `code-review:post` renders once per ledger write.
+  // #5745: the code-review disposition step; `code-review:post` dispatches once per ledger write.
   { file: 'execute-phase/steps/code-review-disposition.md', step: 'code-review' },
   { file: 'ship.md',          step: 'ship' },
   // #3997: the cross-AI review step. Its one point publishes the `reviewer` role; the landing
