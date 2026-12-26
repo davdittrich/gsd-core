@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fc = require('fast-check');
-const { unscopedGitCommits } = require('./helpers/shipped-command-scan.cjs');
+const { unscopedGitCommits } = require('../scripts/lib/shipped-command-scan.cjs');
 
 const word = fc.stringMatching(/^[a-z][a-z0-9_]{0,7}$/);
 const varName = fc.stringMatching(/^[A-Z][A-Z0-9_]{0,7}$/);

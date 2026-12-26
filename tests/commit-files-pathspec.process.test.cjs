@@ -16,7 +16,7 @@ const { gitOrThrow } = require('./helpers/git-fixture.cjs');
 const { skipUnless } = require('./helpers/bash-probe.cjs');
 const { scanFencedBlocks } = require('../gsd-core/bin/lib/markdown-sectionizer.cjs');
 const { splitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
-const { shellDashCPayloads } = require('./helpers/shipped-command-scan.cjs');
+const { shellDashCPayloads } = require('../scripts/lib/shipped-command-scan.cjs');
 
 describe('shipped prompts scope raw git commit with a pathspec: processes (#5211)', { skip: skipUnless('bash') }, () => {
   const root = path.join(__dirname, '..');

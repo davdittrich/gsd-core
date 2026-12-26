@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { scanFencedBlocks, scanInlineCodeSpans } = require('../../gsd-core/bin/lib/markdown-sectionizer.cjs');
 const { splitLines } = require('../../gsd-core/bin/lib/text-lines.cjs');
-const { unscopedGitCommits, commentWalk } = require('../../tests/helpers/shipped-command-scan.cjs');
+const { unscopedGitCommits, commentWalk } = require('../lib/shipped-command-scan.cjs');
 const { PROMPT_ROOTS, listScanFiles } = require('../../tests/helpers/planning-add-guard.cjs');
 
 /** @returns {[string, boolean, number][]} each fenced block and inline code span of `md`: code, inline, first line number */

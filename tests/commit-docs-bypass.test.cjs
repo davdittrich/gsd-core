@@ -29,7 +29,7 @@ const fc = require('fast-check');
 const {
   hasReachingGitAdd, scanText, scanRepo, SCAN_ROOTS,
 } = require('./helpers/planning-add-guard.cjs');
-const { unscopedGitCommits, shellDashCPayloads, GIT_PREFIX_SPELLINGS, GIT_PREFIX_ORACLE } = require('./helpers/shipped-command-scan.cjs');
+const { unscopedGitCommits, shellDashCPayloads, GIT_PREFIX_SPELLINGS, GIT_PREFIX_ORACLE } = require('../scripts/lib/shipped-command-scan.cjs');
 const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
 
 const REPO_ROOT = path.join(__dirname, '..');
