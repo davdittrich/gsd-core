@@ -356,6 +356,7 @@ Full roster at `gsd-core/references/*.md`. References are shared knowledge docum
 | `git-planning-commit.md` | Planning directory commit conventions. |
 | `questioning.md` | Dream-extraction philosophy for project initialization. |
 | `tdd.md` | Test-driven development integration patterns. |
+| `ship-tdd-audit.md` | TDD Audit row pairing rules that `/gsd-ship` reads when it builds the section (#5354). |
 | `ui-brand.md` | Visual output formatting patterns. |
 | `common-bug-patterns.md` | Common bug patterns for code review and verification. |
 | `cicd-review-patterns.md` | CI/CD pipeline rubric for `gsd-code-reviewer`: eight reliability checks, severity tiers, and negative space. Read on demand at standard/deep depth when a pipeline file is in scope. |
