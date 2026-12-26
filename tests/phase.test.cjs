@@ -19,7 +19,7 @@ const os = require('node:os');
 const { gitOrThrow } = require('./helpers/git-fixture.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 
-const { runGsdTools, runGsdToolsCaptured, createTempProject, cleanup } = require('./helpers.cjs');
+const { runGsdTools, runGsdToolsCaptured, createTempProject, createTempDir, cleanup } = require('./helpers.cjs');
 const { splitTableRow } = require('../gsd-core/bin/lib/markdown-table.cjs');
 const { splitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
 const fc = require('./helpers/fast-check-setup.cjs');
@@ -21317,6 +21317,24 @@ describe('phase remove: summary files stop the delete (#7521)', () => {
     assert.ok(result.stderr.includes(`"${left}" could not be deleted (EPERM). Delete it by hand.`), result.stderr);
     assert.ok(fs.existsSync(path.join(tmpDir, ...left.split('/'), '02-01-PLAN.md')));
     assert.deepStrictEqual(fs.readdirSync(path.join(tmpDir, '.planning', 'phases')).sort(), ['01-alpha', '02-gamma']);
+  });
+
+  // #5505: one ownership gate for every excludeFromGit caller, phase remove included.
+  test('an enclosing repo that tracks nothing under the project gets no exclude entry', (t) => {
+    write('02-01-PLAN.md', '# Plan\n');
+    const outer = createTempDir('gsd-5505-outer-');
+    t.after(() => cleanup(outer));
+    gitOrThrow(['init'], { cwd: outer });
+    const project = path.join(outer, 'project');
+    fs.cpSync(tmpDir, project, { recursive: true });
+    const exclude = path.join(outer, '.git', 'info', 'exclude');
+    const read = () => (fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '');
+    const before = read();
+    const preload = failWhen(['rmSync'], `a.includes('${FINISHED}')`, 'EPERM');
+    const result = runTools(['phase', 'remove', '2'], project, { preload });
+    assert.strictEqual(result.exitCode, 0, result.stderr);
+    assert.strictEqual(JSON.parse(result.stdout).directory_left_behind.git_ignored, false);
+    assert.strictEqual(read(), before);
   });
 
   for (const [label, gitignore, ignored] of [

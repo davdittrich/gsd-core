@@ -59,7 +59,7 @@ function statePathOf(cwd) {
 }
 
 describe('state.json never dirties the tree, as real git judges it (#5505)', () => {
-  const w034 = (cwd) => {
+  const w035 = (cwd) => {
     const result = runGsdTools(['validate', 'health'], cwd);
     const { warnings } = commitResult(result);
     assert.ok(Array.isArray(warnings), result.output);
@@ -662,7 +662,7 @@ describe('state.json never dirties the tree, as real git judges it (#5505)', () 
     const { tmpDir, rel } = boundary(t, { wsName: 'ws1', preTracked: true, commitDocsOff: true });
     const p = `${rel}/state.json`;
     assert.strictEqual(git(tmpDir, 'status', '--porcelain', '--', p), ` M ${p}\n`, 'the boundary left the tracked copy modified');
-    const warning = w034(tmpDir);
+    const warning = w035(tmpDir);
     assert.ok(warning, 'validate health must report W035');
     const args = w035Remedy(tmpDir);
     assert.deepStrictEqual(args.paths, [p]);
@@ -670,7 +670,7 @@ describe('state.json never dirties the tree, as real git judges it (#5505)', () 
 
     const fresh = boundary(t, { wsName: 'ws1' });
     assert.ok(fs.existsSync(path.join(fresh.tmpDir, p)), 'excluded copy is present');
-    assert.strictEqual(w034(fresh.tmpDir), undefined, 'an untracked, excluded copy raises no W035');
+    assert.strictEqual(w035(fresh.tmpDir), undefined, 'an untracked, excluded copy raises no W035');
   });
 
   test('caseBW035PathsForANestedProjectAreRelativeToTheProjectDirectory', (t) => {
@@ -682,7 +682,7 @@ describe('state.json never dirties the tree, as real git judges it (#5505)', () 
     fs.writeFileSync(path.join(sub, '.planning', 'state.json'), '{}\n');
     git(tmpDir, 'add', '-A');
     git(tmpDir, 'commit', '-q', '-m', 'seed');
-    const warning = w034(sub);
+    const warning = w035(sub);
     assert.ok(warning, 'validate health must report W035');
     // paths are relative to the project directory, not the repo root: that is what the "from the project directory" advice rests on
     const args = w035Remedy(sub);

@@ -157,7 +157,6 @@ describe('gen-health-docs.cjs row content (representative codes)', () => {
   // #6430: W032 (the plugin's context monitor has no statusline feeding it) is the 36th.
   // #5249: W033 (a project skill with no description or over 500 lines) is the 37th.
   // #7521: W034 (an unfinished phase removal) is the 38th.
-  // #5505: W035 (tracked derived state.json) is the 39th.
   test('produces a 42-row <error_codes> table: 39 rules + 3 pre-checks (E001, E010, I010)', () => {
     const rows = buildErrorCodeRows(rules);
     assert.equal(rows.length, 42);

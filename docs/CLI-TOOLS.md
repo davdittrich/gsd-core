@@ -551,7 +551,8 @@ Order of a `phase remove` (every convention):
    adds `directory_left_behind` to the JSON, with `path`, `git_ignored` and one
    of two more fields. `code` says the delete failed; the folder is then added to
    the repository's local `info/exclude`, so it is not committed with
-   `.planning/`. `reason: "summary_written_after_check"` says a summary appeared
+   `.planning/`. GSD writes that entry only when the repository owns the project
+   (its own `.git`, or an enclosing repository that tracks a file under it). `reason: "summary_written_after_check"` says a summary appeared
    in the folder, or was rewritten there, after the check, so it was not deleted and not excluded.
    `git_ignored` is what `git check-ignore` answers for the folder. Move what you
    need out of it, then delete it by hand. A `.removing-ROADMAP.md`, or a record,

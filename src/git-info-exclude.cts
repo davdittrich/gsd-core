@@ -4,7 +4,7 @@
  * `/<file>` line in the `.gitignore` beside it (#5505).
  *
  * Used for per-machine files GSD writes under `.planning/` (the milestone claim, the
- * per-session record and the derived `state.json`, #5505). `excludeFromGit` is the per-clone fallback and holds
+ * per-session record, what `phase remove` could not delete and the derived `state.json`, #5505). `excludeFromGit` is the per-clone fallback and holds
  * the one ownership gate for every caller: a repo that merely encloses the project is
  * left alone. It never untracks a tracked copy; the state.json publisher does that in
  * `state-contract.cts`. `ignoreInTree` is the rule a new project commits from the start.
