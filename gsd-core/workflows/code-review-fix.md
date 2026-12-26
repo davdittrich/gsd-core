@@ -554,8 +554,8 @@ fi
 
 <step name="record_disposition">
 **Reconcile the per-finding disposition ledger, now that REVIEW-FIX.md exists.** Read and execute
-`gsd-core/workflows/execute-phase/steps/code-review-disposition.md`. It consumes `PHASE_DIR`,
-`PHASE_NUMBER`, any `GSD_WS`; derives the rest, and it is advisory throughout: it never blocks.
+`gsd-core/workflows/execute-phase/steps/code-review-disposition.md`. It consumes `PHASE_DIR` and
+`PHASE_NUMBER` and derives everything else, and it is advisory throughout: it never blocks.
 
 This is the step's final call site, and without it REQ-REVIEW-10 is unreachable:
 `code_review_gate` runs the same step right after review, where no fix report exists yet, so every
