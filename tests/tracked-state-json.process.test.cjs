@@ -546,7 +546,7 @@ describe('state.json never dirties the tree, as real git judges it (#5505)', () 
       git(tmpDir, 'check-ignore', '-q', `${root}/state.json`);
       git(tmpDir, 'check-ignore', '-q', `${root}/workstreams/ws2/state.json`);
       const init = JSON.parse(runGsdTools(['init', 'new-project'], tmpDir, env).output);
-      const line = commitLines[0].replaceAll('{config_path}', init.config_path).replaceAll('{project_gitignore_path}', init.project_gitignore_path);
+      const line = commitLines[0].replaceAll('{config_path}', init.config_path).replaceAll('{config_gitignore_path}', init.config_gitignore_path).replaceAll('{project_gitignore_path}', init.project_gitignore_path);
       const run = requireExited(runHook('-s', [], { interpreter: 'bash', input: `gsd_run() { "${toPosixPath(process.execPath)}" "${toPosixPath(TOOLS_PATH)}" "$@"; }\n${line}\n`, cwd: tmpDir, env: isolatedEnv({ home: tmpDir, path: process.env.PATH, override: scope }) }), 'new-project commit line');
       assert.strictEqual(run.exitCode, 0, run.stderr);
       assert.ok(committedPaths(tmpDir).includes(`${root}/.gitignore`), run.stdout);
