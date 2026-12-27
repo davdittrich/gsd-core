@@ -24,7 +24,7 @@ const { ExitError, runMain } = require('./lib/cli-exit.cjs');
 const { SURFACES, markdownFiles, shellFences, fencedBlocks, readFence, refusedCallsOfUntagged } = require('./lib/shipped-markdown.cjs');
 const { ALIASES, BUILTINS, EXTERNAL, REFUSED } = require('./lib/shipped-shell-table.cjs');
 const { isDeclared, isUntrackedDeclaration, tokenize } = require('./lib/shipped-command-scan.cjs');
-const { AMBIENT, BINDING_FORMS, CANONICAL_FORMS, MAX_PROSE_LINE, OPTIONAL, QUOTE_FORM } = require('./lib/shipped-bindings.cjs');
+const { AMBIENT, BINDING_FORMS, CANONICAL_FORMS, MAX_PROSE_LINE, OPTIONAL, QUOTE_FORM, callerNames } = require('./lib/shipped-bindings.cjs');
 const { callFindings, statedSpans } = require('./shipped-calls.cjs');
 const { unreachableWorkflows } = require('./command-contract-helpers.cjs');
 const { locateFrontmatterFence } = require('../gsd-core/bin/lib/frontmatter-fence.cjs');
@@ -121,7 +121,8 @@ function judgeSetopt(fence) {
 // Findings of one file's shell fences.
 function judgeShell(text) {
   const { fences, readings } = readingsOf(text);
-  const defined = new Set(readings.flatMap((r) => [...r.definitions]));
+  // A part may also call a function its loader defines; R4 checks that the loader does (#5469).
+  const defined = new Set([...readings.flatMap((r) => [...r.definitions]), ...text.split('\n').flatMap(callerNames)]);
   return readings.flatMap((reading, index) => [
     ...judgeSetopt(fences[index]),
     ...reading.problems,
@@ -310,6 +311,7 @@ function variablesOf(text) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const bound = new Map();
   const taken = new Map();
+  const functions = new Map();
   const bind = (map, name, at) => {
     if (!map.has(name) || at < map.get(name)) map.set(name, at);
   };
@@ -318,7 +320,8 @@ function variablesOf(text) {
   const overlong = [];
   fences.forEach((fence, index) => {
     fence.body.split('\n').forEach((_, i) => shellLines.add(fence.startLine + 1 + i));
-    const { assignments } = readings[index];
+    const { assignments, definitions } = readings[index];
+    for (const name of definitions) bind(functions, name, position(fence.startLine));
     for (const { name, line, at } of assignments) {
       // The quote line rewrites a value it has to be given: it binds nothing.
       if (name !== PINNED || sourceAt(fence, line) !== QUOTE_LINE) bind(bound, name, position(line, at));
@@ -352,7 +355,8 @@ function variablesOf(text) {
   const childReads = readings.flatMap((reading) => reading.childReads)
     .filter((read) => !excused(read) && !Object.hasOwn(OPTIONAL, read.name)
       && !exported(read.name, position(read.line, read.at)));
-  return { lines, bound, taken, reads, childReads, overlong, noncanonical: noncanonicalLines(fences, readings) };
+  const calls = readings.flatMap((r) => r.calls);
+  return { lines, bound, taken, reads, functions, calls, childReads, overlong, noncanonical: noncanonicalLines(fences, readings) };
 }
 
 // What may stand between a load's verb and its path: "Read+execute", "read and
@@ -429,7 +433,7 @@ function checkVariables({ files, gsdFiles }) {
     });
   };
   for (const { file } of files) {
-    const { reads, childReads, taken, overlong, noncanonical } = of(file);
+    const { reads, childReads, taken, functions, calls, overlong, noncanonical } = of(file);
     for (const line of noncanonical) {
       found.set(`${file}\0${line}\0form`, {
         file, line, reason: 'noncanonical_binding', detail: `${PINNED} is assigned in a spelling that is none of CANONICAL_FORMS`,
@@ -443,12 +447,17 @@ function checkVariables({ files, gsdFiles }) {
         file, line, reason: 'overlong_line', detail: `over ${MAX_PROSE_LINE} characters: not read for bindings`,
       });
     }
+    // With no loader nothing defines a function the file takes from the caller.
+    if (!loadersOf(file).length) {
+      for (const { name, line } of calls) if (taken.has(name) && !functions.has(name)) report(file, line, name, ', and nothing loads this part');
+    }
     // R8 owns ARGUMENTS; `has` treats it as bound.
     for (const read of reads) if (!has(file, read.name, read.at)) report(file, read.line, read.name);
     for (const [name] of taken) {
       for (const loader of loadersOf(file)) {
         // On the load's own line the binding may stand first.
-        if (!has(loader.file, name, position(loader.line + 1))) {
+        const at = position(loader.line + 1);
+        if (!has(loader.file, name, at) && !(of(loader.file).functions.get(name) < at)) {
           report(loader.file, loader.line, name, `, and ${file} takes it from the caller`);
         }
       }

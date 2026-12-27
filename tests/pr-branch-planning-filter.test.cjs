@@ -69,6 +69,8 @@ const {
   readWorkflow,
   extractPickLoop,
   extractBashBlockContaining,
+  extractDeclarationLines,
+  PRECONDITIONS_MARKER,
   forbiddenRegex,
   forbiddenPaths,
   structuralPaths,
@@ -1131,6 +1133,16 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
       return extractBashBlockContaining(fs.readFileSync(WORKFLOW_PATH, 'utf-8'), marker);
     }
 
+    // Each later fence reads what the preconditions block declares: the target sha and the
+    // helpers. `_to` runs unbounded here; the published-marker tests cover the bound.
+    function preamble() {
+      return [
+        'TARGET_SHA=$TARGET',
+        ...extractDeclarationLines(fs.readFileSync(WORKFLOW_PATH, 'utf-8'), PRECONDITIONS_MARKER, ['shq() {', 'rel() {', '_P=', '_B=']),
+        '_to() { "$@"; }',
+      ].join('\n');
+    }
+
     // Each fence is its own shell, started in `cwd`; only the variables the
     // workflow names are carried between them.
     async function sh(lines, cwd, vars = {}) {
@@ -1138,8 +1150,8 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
       try {
         const file = path.join(tmp, 'recipe.sh');
         fs.writeFileSync(file, lines.join('\n'));
-        const result = await runSeamAsync('sh', [file], { cwd, env: { ...process.env, ...vars } });
-        throwIfFailed(result, 'sh fence');
+        const result = await runSeamAsync('bash', [file], { cwd, env: { ...process.env, ...vars } });
+        throwIfFailed(result, 'fence');
         return result.stdout;
       } finally {
         cleanup(tmp);
@@ -1173,31 +1185,31 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
      * feature: c1 edits only config.json (excluded); c2 adds src/a.js, a
      *          phase plan, a milestone phase plan and edits config.json again,
      *          so picking c2 leaves config.json unmerged.
-     * `prefix` puts the whole project below the git root.
      */
-    async function buildFixture(prefix = '') {
+    async function buildFixture(third = '.planning/config.json') {
       const base = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-prbranch-7150-'));
       activeDirs.push(base);
       const dir = path.join(base, 'repo with space');
       await initRepo(dir);
-      writeFile(dir, `${prefix}src/a/keep.js`, 'keep\n');
-      writeFile(dir, `${prefix}.planning/config.json`, '{"v":1}\n');
+      writeFile(dir, 'src/a/keep.js', 'keep\n');
+      writeFile(dir, third, '{"v":1}\n');
       await commitAll(dir, 'chore: base');
       await git(['checkout', '-q', '-b', 'feature'], dir);
-      writeFile(dir, `${prefix}.planning/config.json`, '{"v":2}\n');
+      writeFile(dir, third, '{"v":2}\n');
       await commitAll(dir, 'chore: c1 planning-only');
-      writeFile(dir, `${prefix}src/a.js`, 'code\n');
-      writeFile(dir, `${prefix}.planning/config.json`, '{"v":3}\n');
-      writeFile(dir, `${prefix}.planning/phases/01/PLAN.md`, 'plan\n');
-      writeFile(dir, `${prefix}.planning/milestones/v1.0-phases/02/PLAN.md`, 'plan\n');
+      writeFile(dir, 'src/a.js', 'code\n');
+      writeFile(dir, third, '{"v":3}\n');
+      writeFile(dir, '.planning/phases/01/PLAN.md', 'plan\n');
+      writeFile(dir, '.planning/milestones/v1.0-phases/02/PLAN.md', 'plan\n');
       await commitAll(dir, 'feat: c2');
       return dir;
     }
 
     // `lose` names the fence whose shell starts without PROJECT_ROOT.
-    async function runPrBranch(dir, sub, strict, { branch = 'feature', included, lose } = {}) {
+    async function runPrBranch(dir, sub, strict, { branch = 'feature', included, lose, env = {} } = {}) {
       const cwd = path.join(dir, sub);
       const vars = {
+        ...env,
         CURRENT_BRANCH: branch,
         TARGET: 'main',
         // The create fence names the PR branch itself; the later fences get that name.
@@ -1214,13 +1226,13 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
       ], cwd, vars)).split('\0');
       [vars.FILTER_PATHS, vars.FORBIDDEN_RE, vars.PROJECT_ROOT] = derived;
       if (lose === 'loop') vars.PROJECT_ROOT = '';
-      await sh([fence('git checkout -b "$PR_BRANCH" "$TARGET"')], cwd, vars);
-      await sh([declarations, fence('for HASH in $(printf \'%s\' "$INCLUDED_COMMITS")')], cwd, vars);
+      await sh([preamble(), fence('# Create PR branch from target')], cwd, vars);
+      await sh([preamble(), declarations, extractPickLoop(fs.readFileSync(WORKFLOW_PATH, 'utf-8'))], cwd, vars);
       const gates = await sh([
-        declarations, fence('PLANNING_DELETIONS=$('), 'printf \'%s %s\' "$FORBIDDEN" "$PLANNING_DELETIONS"',
+        preamble(), declarations, fence('PLANNING_DELETIONS=$('), 'printf \'{"forbidden":%s,"deletions":%s}\' "$FORBIDDEN" "$PLANNING_DELETIONS"',
       ], cwd, vars);
       return {
-        gates,
+        gates: JSON.parse(gates),
         tree: (await git(['rev-parse', `${vars.PR_BRANCH}^{tree}`], dir)).trim(),
         diff: (await git(['diff', '--name-only', `main..${vars.PR_BRANCH}`], dir)).split('\n').filter(Boolean).sort(),
       };
@@ -1258,7 +1270,7 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
             const result = await runPrBranch(dir, sub, strict);
             assert.deepStrictEqual(result.diff, expected.diff);
             assert.strictEqual((await git(['show', 'feature-pr:.planning/config.json'], dir)).trim(), expected.config);
-            assert.strictEqual(result.gates, '0 0');
+            assert.deepStrictEqual(result.gates, { forbidden: 0, deletions: 0 });
             rootTree = rootTree || result.tree;
             assert.strictEqual(result.tree, rootTree);
           } finally {
@@ -1293,11 +1305,50 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
         await commitAll(linked, 'feat: code on the worktree branch');
         const result = await runPrBranch(linked, 'src', false, { branch: 'bare' });
         assert.deepStrictEqual(result.diff, ['src/b.js']);
-        assert.strictEqual(result.gates, '0 0');
+        assert.deepStrictEqual(result.gates, { forbidden: 0, deletions: 0 });
         assert.strictEqual((await git(['rev-parse', '--abbrev-ref', 'HEAD'], dir)).trim(), 'main');
       } finally {
         teardown();
       }
+    });
+
+    test('66: #5469 diff.relative=true and a leftover PICK_FAILED: commits outside the project are committed and verified', async (t) => {
+      t.after(teardown);
+      const dir = await buildNestedFixture({ milestone: false });
+      await git(['checkout', '-q', 'main'], dir);
+      writeFile(dir, '.planning/top.md', 'top\n');
+      await commitAll(dir, 'chore: top-level planning');
+      await git(['checkout', '-q', 'feature'], dir);
+      await git(['rebase', '-q', 'main'], dir);
+      const first = (await git(['rev-parse', 'HEAD'], dir)).trim();
+      await git(['rm', '-q', '.planning/top.md'], dir);
+      writeFile(dir, 'other.txt', 'x\n');
+      await commitAll(dir, 'feat: outside the project');
+      await git(['config', 'diff.relative', 'true'], dir);
+      const included = `${first}\n${(await git(['rev-parse', 'HEAD'], dir)).trim()}`;
+      const result = await runPrBranch(dir, 'pkg', false, { included, env: { PICK_FAILED: '1' } });
+      assert.deepStrictEqual(result.diff, ['.planning/top.md', 'other.txt', 'pkg/src/a.js']);
+      assert.deepStrictEqual(result.gates, { forbidden: 0, deletions: 0 });
+      assert.strictEqual((await git(['status', '--porcelain'], dir)).trim(), '');
+    });
+
+    test('67: #5469 a top-level .planning/ path is not planning of a project below the git root', async (t) => {
+      t.after(teardown);
+      const dir = await buildNestedFixture({ milestone: false });
+      writeFile(dir, '.planning/phases/09/PLAN.md', 'top\n');
+      writeFile(dir, 'pkg/src/b.js', 'code\n');
+      await commitAll(dir, 'feat: mixed');
+      const included = (await git(['rev-list', '--reverse', 'main..feature'], dir)).trim();
+      const result = await runPrBranch(dir, 'pkg', false, { included });
+      assert.deepStrictEqual(result.diff, ['.planning/phases/09/PLAN.md', 'pkg/src/a.js', 'pkg/src/b.js']);
+      assert.deepStrictEqual(result.gates, { forbidden: 0, deletions: 0 });
+    });
+
+    test('68: #5469 a conflict on a planning path that git quotes is resolved', async (t) => {
+      t.after(teardown);
+      const dir = await buildFixture('.planning/notes-é.md');
+      assert.strictEqual((await runPrBranch(dir, '.', false)).diff.length, 2);
+      assert.strictEqual((await git(['show', 'feature-pr:.planning/notes-é.md'], dir)).trim(), '{"v":3}');
     });
 
     for (const [row, lose, fenceName] of [[58, 'derivation', 'the mode projections'], [59, 'loop', 'the pick loop']]) {
@@ -1360,10 +1411,10 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
         try {
           const dir = await buildNestedFixture();
           const vars = { CURRENT_BRANCH: 'feature', TARGET: 'main', PR_BRANCH: 'feature-pr' };
-          await sh([fence('git checkout -b "$PR_BRANCH" "$TARGET"')], dir, vars);
           const included = (await git(['rev-parse', 'feature'], dir)).trim();
+          await sh([preamble(), fence('# Create PR branch from target')], dir, vars);
           await assert.rejects(
-            () => sh([fence('for HASH in $(printf \'%s\' "$INCLUDED_COMMITS")')], dir, {
+            () => sh([preamble(), extractPickLoop(fs.readFileSync(WORKFLOW_PATH, 'utf-8'))], dir, {
               ...vars, CURRENT_BRANCH: current, PROJECT_ROOT: path.join(dir, 'missing'), INCLUDED_COMMITS: included,
             }),
             (err) => err.status !== 0 && /PROJECT_ROOT/.test(err.stderr) && message.test(err.stderr),
@@ -1443,6 +1494,7 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
         GSD_RUN, declarations, fence('MILESTONE_PHASE_DIRS='), 'printf \'%s\' "$FORBIDDEN_RE"',
       ], cwd, vars);
       const [forbidden, total, allowed, deletions, other, totalFiles] = (await sh([
+        preamble(),
         declarations,
         fence('PLANNING_DELETIONS=$('),
         'printf \'%s\\0%s\\0%s\\0%s\\0%s\\0%s\' "$FORBIDDEN" "$PLANNING_TOTAL" "$ALLOWED" "$PLANNING_DELETIONS" "$OTHER" "$TOTAL_FILES"',
@@ -1598,7 +1650,7 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
           const result = await runPrBranch(dir, 'pkg', strict);
           assert.deepStrictEqual(result.diff, strict ? ['pkg/src/a.js'] : ['pkg/.planning/config.json', 'pkg/src/a.js']);
           assert.strictEqual((await git(['show', 'feature-pr:pkg/.planning/config.json'], dir)).trim(), strict ? '{"v":2}' : '{"v":3}');
-          assert.strictEqual(result.gates, '0 0');
+          assert.deepStrictEqual(result.gates, { forbidden: 0, deletions: 0 });
         } finally {
           teardown();
         }
@@ -1645,14 +1697,15 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
       for (const rel of files) writeFile(dir, rel, `${rel}\n`);
       await git(['add', '-A'], dir);
       await git(['commit', '-q', '--allow-empty', '-m', 'feat: classify me'], dir);
-      const hash = (await git(['rev-parse', 'HEAD'], dir)).trim();
       const [nonPlanning, planning, structural] = (await sh([
+        preamble(),
         fence('MILESTONE_PHASES_RE='),
         fence('NON_PLANNING='),
         'printf \'%s %s %s\' "$NON_PLANNING" "$PLANNING_COUNT" "$STRUCTURAL"',
       ], path.join(dir, project), {
         CURRENT_BRANCH: 'feature',
-        HASH: hash,
+        TARGET: 'main',
+        HASH: (await git(['rev-parse', 'HEAD'], dir)).trim(),
         PROJECT_ROOT: path.join(dir, project),
         ...over,
       })).split(' ').map(Number);
@@ -1685,8 +1738,8 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
           assert.deepStrictEqual(await classify(dir, project, [`${prefix}.planning/config.json`, outside]), {
             nonPlanning: 1, planning: 1, structural: 0,
           });
-          // An empty commit keeps the count it has at the root.
-          assert.deepStrictEqual(await classify(dir, project, []), { nonPlanning: 1, planning: 0, structural: 0 });
+          // An empty commit counts nothing, as at the root: the pick step skips it.
+          assert.deepStrictEqual(await classify(dir, project, []), { nonPlanning: 0, planning: 0, structural: 0 });
         } finally {
           teardown();
         }
@@ -1713,13 +1766,16 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
     test('83: #7151 verify stops instead of counting 0 when git cannot diff two readable refs', async () => {
       try {
         const dir = await buildDirtyFixture(addedAndDeleted('pkg/'));
+        await git(['branch', 'feature-pr', 'feature'], dir);
         await assert.rejects(
           () => sh([
-            BROKEN_DIFF, fence('MILESTONE_PHASES_RE='), 'FORBIDDEN_RE=\'^\\.planning/phases/\'',
+            preamble(), BROKEN_DIFF, fence('MILESTONE_PHASES_RE='), 'FORBIDDEN_RE=\'^\\.planning/phases/\'',
             fence('PLANNING_DELETIONS=$('),
-          ], path.join(dir, 'pkg'), { TARGET: 'main', PR_BRANCH: 'feature', PROJECT_ROOT: path.join(dir, 'pkg') }),
-          (err) => err.status !== 0 && /git could not diff main\.\.feature/.test(err.stderr),
+          ], path.join(dir, 'pkg'), { TARGET: 'main', PR_BRANCH: 'feature-pr', PROJECT_ROOT: path.join(dir, 'pkg') }),
+          (err) => err.status !== 0,
         );
+        // Only the failed-diff arm deletes the PR branch.
+        assert.equal((await git(['branch', '--list', 'feature-pr'], dir)).trim(), '');
       } finally {
         teardown();
       }
@@ -1741,12 +1797,12 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
             CURRENT_BRANCH: 'feature', TARGET: 'main', PR_BRANCH: 'feature-pr', PR_STRICT: 'false',
             PROJECT_ROOT: path.join(dir, project), INCLUDED_COMMITS: (await git(['rev-parse', 'feature'], dir)).trim(),
           };
-          await sh([fence('git checkout -b "$PR_BRANCH" "$TARGET"')], dir, vars);
+          await sh([preamble(), fence('# Create PR branch from target')], dir, vars);
           await assert.rejects(
             () => sh([
-              OLD_GIT, fence('MILESTONE_PHASES_RE='),
+              preamble(), OLD_GIT, fence('MILESTONE_PHASES_RE='),
               'FILTER_PATHS=.planning/phases/', 'FORBIDDEN_RE=\'^\\.planning/phases/\'',
-              fence('for HASH in $(printf \'%s\' "$INCLUDED_COMMITS")'),
+              extractPickLoop(fs.readFileSync(WORKFLOW_PATH, 'utf-8')),
             ], path.join(dir, project), vars),
             (err) => err.status !== 0 && /Conflict outside[\s\S]*src\/c\.js[\s\S]*Restored feature/.test(err.stderr),
           );
@@ -1762,7 +1818,7 @@ describe('#2971 — pr-branch.md planning.pr_strict filter (failing-first)', () 
         try {
           const dir = await buildDirtyFixture(addedAndDeleted(prefix));
           const out = await sh([
-            OLD_GIT, fence('MILESTONE_PHASES_RE='), 'FORBIDDEN_RE=\'^\\.planning/phases/\'',
+            preamble(), OLD_GIT, fence('MILESTONE_PHASES_RE='), 'FORBIDDEN_RE=\'^\\.planning/phases/\'',
             fence('PLANNING_DELETIONS=$('), 'printf \'%s %s %s\' "$FORBIDDEN" "$PLANNING_DELETIONS" "$TOTAL_FILES"',
           ], path.join(dir, project), { TARGET: 'main', PR_BRANCH: 'feature', PROJECT_ROOT: path.join(dir, project) });
           assert.strictEqual(out, '2 1 2');
