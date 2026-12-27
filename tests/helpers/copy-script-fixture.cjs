@@ -48,6 +48,21 @@ const PARSE_ATTEMPTS = [
 ];
 
 /**
+ * The specifier of a static require argument, or null. Two forms are static:
+ * a string literal, and `path.join(__dirname, ...literals)`
+ * (hooks/lib/git-cmd.js), which is the relative specifier of its segments.
+ */
+function staticSpecifier(arg) {
+  const text = (node) => (node.type === 'Literal' && typeof node.value === 'string' ? node.value : null);
+  if (arg.type !== 'CallExpression') return text(arg);
+  const { callee, arguments: [first, ...rest] } = arg;
+  if (callee.object?.name !== 'path' || callee.property?.name !== 'join') return null;
+  if (first?.name !== '__dirname' || rest.length === 0 || rest.some((n) => text(n) === null)) return null;
+  const joined = path.posix.join(...rest.map(text));
+  return joined.startsWith('../') ? joined : `./${joined}`;
+}
+
+/**
  * Extract every static `require('...')` string-literal call from a CJS or ESM
  * source, via a real AST parse rather than pattern-matching. Commented-out,
  * string-embedded, and template-literal occurrences are correctly ignored;
@@ -92,11 +107,10 @@ function extractRequires(source) {
       node.callee &&
       node.callee.type === 'Identifier' &&
       node.callee.name === 'require' &&
-      node.arguments.length === 1 &&
-      node.arguments[0].type === 'Literal' &&
-      typeof node.arguments[0].value === 'string'
+      node.arguments.length === 1
     ) {
-      found.push(node.arguments[0].value);
+      const spec = staticSpecifier(node.arguments[0]);
+      if (spec !== null) found.push(spec);
     }
     for (const key of Object.keys(node)) walk(node[key]);
   })(ast);

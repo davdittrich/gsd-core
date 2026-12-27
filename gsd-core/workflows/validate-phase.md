@@ -167,11 +167,18 @@ gsd_run query verification.append-audit "${PHASE_DIR}/${PADDED_PHASE}-VALIDATION
 
 Start every shell that uses `GSD_WS` with its `GSD_WS="…"` assignment: `--ws <name>` when this run's arguments or your prompt name a workstream and the whole name matches `^[A-Za-z0-9][A-Za-z0-9._-]*$`, empty only when neither names one; otherwise stop.
 
+If the auditor wrote test files, commit them:
+
+```bash
+git add {test_files}
+git commit -m "test(phase-${PHASE_NUMBER}): add Nyquist validation tests" -- ':(literal){test_file}'
+```
+One quoted word per test file. A `'` in a path becomes `'\''`.
+
+Always commit the validation strategy:
+
 ```bash
 : "${GSD_WS?}"
-git add {test_files}
-git commit -m "test(phase-${PHASE_NUMBER}): add Nyquist validation tests"
-
 gsd_run query commit "docs(phase-${PHASE_NUMBER}): add/update validation strategy" ${GSD_WS:+--ws=${GSD_WS##* }} \
   --files "${PHASE_DIR}/${PADDED_PHASE}-VALIDATION.md"
 ```
