@@ -239,6 +239,7 @@ import {
   stateCurrentPositionSlice,
   isSessionHeading,
   isSessionContinuityHeading,
+  recordedPhaseField,
   stateSessionSpan,
   sessionFieldScope,
   type OpenPhases,
@@ -3242,10 +3243,8 @@ function resolveStatePhase(fm: Record<string, unknown>, body: string, convention
  * parameter — never by pointing this at it and dropping the difference.
  */
 function resolveCurrentPhaseId(fm: Record<string, unknown>, body: string, convention?: string | null, directoryContext?: PhaseDirectoryContext): string | null {
-  const positionSection = sliceCurrentPositionSection(body);
-  const prosePhase =
-    positionSection !== null ? parseProsePhaseField(stateFieldValue(fm, positionSection, null, 'Phase').value, convention, directoryContext).phase : null;
-  return stateFieldValue(fm, body, 'current_phase', 'Current Phase').value ?? prosePhase;
+  const { value, prose } = recordedPhaseField(fm, body, sliceCurrentPositionSection(body));
+  return prose && value !== null ? parseProsePhaseField(value, convention, directoryContext).phase : value;
 }
 
 function parseProseLastActivityField(value: string | null): { date: string | null; description: string | null } {
@@ -8873,6 +8872,9 @@ function plannedPhaseUnderLock(
     { kind: 'plannedPhase', phaseNumber: phase, phaseName: identity.name, planCount: change.plans ?? null },
     { clock: realClock, sourcePath: statePath, phaseRead: statePhaseReadContext(ctx) },
   );
+  // #5320: --plans cannot be recorded (no line to land on, or below the recorded plan position); exit before the write.
+  const refused = result.data?.['refused'] as { reason: typeof ERROR_REASON[keyof typeof ERROR_REASON]; message: string } | undefined;
+  if (refused) error(refused.message, refused.reason);
   const kept = result.data?.['current_phase_kept'];
   if (typeof kept === 'string') {
     // #6509: another phase is executing, so only the planned entry is written and no pointer moves.
@@ -9009,7 +9011,7 @@ function completePhaseUnderLock(
 /** The frontmatter keys a phase operation writes. */
 function statePhaseOpKeys(op: string | undefined): string[] {
   const keys = ['current_phase', 'current_phase_name', 'status', 'last_activity', 'last_activity_desc'];
-  return op === 'begin-phase' ? [...keys, 'current_plan'] : keys;
+  return op === 'complete-phase' ? keys : [...keys, 'current_plan'];
 }
 
 /**
@@ -9347,7 +9349,7 @@ function cmdStatePlannedPhase(ctx: ProjectContext, phaseNumber: string | number 
   const written = writeStateDeclared('planned-phase', ctx, statePath, {
     assertions: statePhaseAssertions(
       ['Status', 'Last Activity', 'Last Activity Description', 'Current Phase', 'Current Phase Name',
-        'Total Plans in Phase', 'Also planned'], 'planned-phase',
+        'Total Plans in Phase', 'Also planned', 'Plan', 'Current Plan'], 'planned-phase',
     ),
     subject: { kind: 'phase', ref: phase },
     pointerMove: 'enter',
