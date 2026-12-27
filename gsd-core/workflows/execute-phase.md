@@ -436,13 +436,15 @@ Report:
 ```bash
 : "${GSD_WS?}"
 PHASE_NUMBER="{phase_number}"
-PHASE_NAME=$(gsd_run query roadmap.get-phase ${GSD_WS:+--ws=${GSD_WS##* }} "${PHASE_NUMBER}" --pick phase_name)
-PLAN_COUNT=$(gsd_run query find-phase ${GSD_WS:+--ws=${GSD_WS##* }} "${PHASE_NUMBER}" --pick plan_count)
+W=${GSD_WS:+--ws=${GSD_WS##* }}
+PHASE_NAME=$(gsd_run query roadmap.get-phase ${W:+$W} "${PHASE_NUMBER}" --pick phase_name)
+PLAN_COUNT=$(gsd_run query find-phase ${W:+$W} "${PHASE_NUMBER}" --pick plan_count)
 [[ "$PLAN_COUNT" =~ ^[0-9]+$ ]] || { echo "phase ${PHASE_NUMBER} not found" >&2; exit 1; }
-[ -n "$PHASE_NAME" ] || PHASE_NAME=$(gsd_run query find-phase ${GSD_WS:+--ws=${GSD_WS##* }} "${PHASE_NUMBER}" --pick phase_name)
-gsd_run query state.begin-phase ${GSD_WS:+--ws=${GSD_WS##* }} --phase "${PHASE_NUMBER}" --name "${PHASE_NAME}" --plans "${PLAN_COUNT}"
+[ -n "$PHASE_NAME" ] || PHASE_NAME=$(gsd_run query find-phase ${W:+$W} "${PHASE_NUMBER}" --pick phase_name)
+gsd_run query state.begin-phase ${GSD_WS:+--ws=${GSD_WS##* }} --phase "${PHASE_NUMBER}" --name "${PHASE_NAME}" --plans "${PLAN_COUNT}" &&
+gsd_run query commit "docs: untrack state" --staged-migration ${W:+$W}
 ```
-This records the active phase and plan counts in STATE.md.
+Records counts.
 </step>
 
 <step name="cross_ai_delegation">

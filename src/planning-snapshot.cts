@@ -10,9 +10,6 @@
  * independently-scoped owner answers into one composite record without
  * letting a caller treat a non-answer as data.
  *
- * `buildPlanningSnapshot(cwd)` is the sole export consumers reach for;
- * `worstScope` is exported alongside it for direct unit coverage.
- *
  * Design: .gsd/phase/refactor-3308-planning-snapshot-parsed-projection/40-design.md
  *
  * ADR-457 build-at-publish: source in src/planning-snapshot.cts, compiled to
@@ -68,7 +65,7 @@ import frontmatterMod = require('./frontmatter.cjs');
 const { extractFrontmatter, stripFrontmatter } = frontmatterMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- core-utils.cjs is an export= CommonJS module
 import coreUtilsMod = require('./core-utils.cjs');
-const { findOrphanSummaries, toPosixPath } = coreUtilsMod;
+const { findOrphanSummaries, toPosixPath, isStateJsonPublishPath, stateJsonPathspecs, STATE_JSON_GIT_ENV } = coreUtilsMod;
 import { stateFieldValue, stateCurrentPositionSlice } from './state-document.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import unusableInputMod = require('./unusable-input.cjs');
@@ -186,6 +183,12 @@ interface PlanningSnapshot {
   // one path under it is still tracked by git — see `buildPlanningTrackedField`'s
   // own doc comment for the full rationale.
   planningTracked: { value: { tracked: boolean; ignored: boolean }; scope: Scope; reason: string };
+  // #5505: tracked copies of the derived state.json at the paths publishStateContract
+  // writes (`.planning[/<project>][/workstreams/<ws>]/state.json`); backs W035.
+  // Asked of git directly (bounded output), so a large tracked tree cannot hide it. Carries
+  // scope + reason like `planningTracked`, so a listing git could not answer is not read as
+  // "nothing tracked".
+  stateJsonTracked: { value: string[]; scope: Scope; reason: string };
   // ─── Phase 11 (#3309) "Rule table organization" additions ─────────────────
   // The design doc's own "Rule table organization" table and prose disagree
   // on the count: the table lists EIGHT rows (through `planningRootFiles`,
@@ -634,6 +637,17 @@ function buildWorktreeHealthField(repoDir: string): { value: ReturnType<typeof i
 const PLANNING_TRACKED_GIT_TIMEOUT_MS = 10_000;
 
 /**
+ * Why a failed `ls-files` failed: a `rev-parse` asks git whether `cwd` is a work tree at all.
+ * #5505: W029's listing and W035's (`buildStateJsonTracked`, also the publisher's migration) share
+ * it, so a listing git could not answer means the same in both; W029's behaviour is unchanged.
+ */
+function classifyLsFilesFailure(cwd: string, timeout: number = PLANNING_TRACKED_GIT_TIMEOUT_MS): string {
+  const probe = execGit(['rev-parse', '--is-inside-work-tree'], { cwd, timeout });
+  if (probe.timedOut) return 'git_timed_out';
+  return probe.exitCode === 0 ? 'git_list_failed' : 'not_a_git_repo';
+}
+
+/**
  * Resolve `planningTracked` — whether `.planning/` matches a gitignore rule
  * AND whether at least one path under it is still tracked by git (#3586,
  * Phase 2 of epic #2292). `.gitignore` has no effect on files git already
@@ -709,12 +723,7 @@ function buildPlanningTrackedField(ctx: ProjectContext): { value: { tracked: boo
       return { value: { tracked: true, ignored }, scope: SCOPE.COMPLETE, reason: 'ok_truncated' };
     }
     if (result.exitCode !== 0) {
-      const probe = execGit(['rev-parse', '--is-inside-work-tree'], { cwd, timeout: PLANNING_TRACKED_GIT_TIMEOUT_MS });
-      if (probe.timedOut) {
-        return { value: { tracked: false, ignored: false }, scope: SCOPE.UNREADABLE, reason: 'git_timed_out' };
-      }
-      const reason = probe.exitCode === 0 ? 'git_list_failed' : 'not_a_git_repo';
-      return { value: { tracked: false, ignored: false }, scope: SCOPE.UNREADABLE, reason };
+      return { value: { tracked: false, ignored: false }, scope: SCOPE.UNREADABLE, reason: classifyLsFilesFailure(cwd) };
     }
     const tracked = result.stdout.trim().length > 0;
     const ignored = isGitIgnored(ctx, '.planning/');
@@ -722,6 +731,38 @@ function buildPlanningTrackedField(ctx: ProjectContext): { value: { tracked: boo
   } catch {
     return { value: { tracked: false, ignored: false }, scope: SCOPE.UNREADABLE, reason: 'exception' };
   }
+}
+
+/** The publish paths a `-z` git listing over the state.json pathspecs names (#5505); a listing git cannot answer is UNREADABLE, not empty. */
+function listStateJsonPaths(ctx: ProjectContext, args: string[], timeout: number): { value: string[]; scope: Scope; reason: string } {
+  const cwd = ctx.projectRoot;
+  try {
+    const r = execGit([...args, '--', ...stateJsonPathspecs()], { cwd, timeout, env: STATE_JSON_GIT_ENV });
+    if (r.timedOut) return { value: [], scope: SCOPE.UNREADABLE, reason: 'git_timed_out' };
+    if (r.exitCode !== 0) return { value: [], scope: SCOPE.UNREADABLE, reason: classifyLsFilesFailure(cwd, timeout) };
+    // `ls-files` prints an unmerged path once per stage.
+    return { value: [...new Set(r.stdout.split('\0'))].filter((f) => f && isStateJsonPublishPath(ctx, f)), scope: SCOPE.COMPLETE, reason: 'ok' };
+  } catch {
+    return { value: [], scope: SCOPE.UNREADABLE, reason: 'exception' };
+  }
+}
+
+/** Tracked copies of the derived state.json (#5505). */
+function buildStateJsonTracked(ctx: ProjectContext, timeout: number = PLANNING_TRACKED_GIT_TIMEOUT_MS): { value: string[]; scope: Scope; reason: string } {
+  return listStateJsonPaths(ctx, ['ls-files', '-z'], timeout);
+}
+
+/** Copies git neither tracks nor ignores (#5505): the ones that dirty `git status`. */
+function listUntrackedStateJson(ctx: ProjectContext, timeout: number = PLANNING_TRACKED_GIT_TIMEOUT_MS): { value: string[]; scope: Scope; reason: string } {
+  return listStateJsonPaths(ctx, ['ls-files', '-z', '--others', '--exclude-standard'], timeout);
+}
+
+/**
+ * Publish paths whose removal from the index is staged (#5505): what a migration that stopped after `git rm --cached`
+ * leaves behind. Listed beside `buildStateJsonTracked`, which shares its pathspec list, failure reasons and filter.
+ */
+function listStagedStateJsonRemovals(ctx: ProjectContext, timeout: number = PLANNING_TRACKED_GIT_TIMEOUT_MS): { value: string[]; scope: Scope; reason: string } {
+  return listStateJsonPaths(ctx, ['diff', '--cached', '--name-only', '-z', '--no-renames', '--diff-filter=D', '--relative'], timeout);
 }
 
 // ─── Phase 11 (#3309) "Rule table organization" builders ────────────────────
@@ -1447,6 +1488,7 @@ function buildPlanningSnapshot(
     // project root that `.planning` is read from. Callers holding a context pass `ctx.repoRoot`.
     worktreeHealth: buildWorktreeHealthField(opts.repoRoot ?? cwd),
     planningTracked: buildPlanningTrackedField(ctx),
+    stateJsonTracked: buildStateJsonTracked(ctx),
     projectSections: buildProjectSectionsField(ctx),
     statePhaseTokens: stateFields.statePhaseTokens,
     stateStatus: stateFields.stateStatus,
@@ -1475,6 +1517,9 @@ function buildPlanningSnapshot(
 
 export = {
   buildPlanningSnapshot,
+  buildStateJsonTracked,
+  listUntrackedStateJson,
+  listStagedStateJsonRemovals,
   worstScope,
   countLines,
 };

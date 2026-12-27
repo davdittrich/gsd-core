@@ -5874,7 +5874,7 @@ function deleteRemovalFiles(ctx: ProjectContext, copy: string, record: string): 
       fs.rmSync(file, { force: true });
     } catch (err) {
       const kept = file === copy ? [copy, record] : [record];
-      for (const each of kept) excludeFromGit(path.dirname(each), path.basename(each));
+      for (const each of kept) excludeFromGit(ctx.projectRoot, path.dirname(each), path.basename(each));
       const relative = (each: string): string => toPosixPath(path.relative(ctx.projectRoot, each));
       return {
         path: relative(file),
@@ -6128,7 +6128,7 @@ function cmdPhaseRemove(
     if (leftBehind === null) {
       copyLeft = removeRemovalFiles(ctx, targetPhase, copy, record);
     } else if (leftBehind.code !== undefined) {
-      for (const file of [copy, record]) excludeFromGit(path.dirname(file), path.basename(file));
+      for (const file of [copy, record]) excludeFromGit(ctx.projectRoot, path.dirname(file), path.basename(file));
     }
   }
   const { removed, directory_deleted, ...changes } = removal.report;
@@ -6179,7 +6179,7 @@ function deleteSetAsideFolder(
     return null;
   } catch (err) {
     const code = codeOf(err);
-    excludeFromGit(parent, name);
+    excludeFromGit(ctx.projectRoot, parent, name);
     const ignored = isIgnoredByGit(parent, name);
     warn(`${quotedName(shown)} could not be deleted (${code}). Delete it by hand.`, ignored);
     return { path: shown, code, git_ignored: ignored, ...stays };
