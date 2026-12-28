@@ -1704,6 +1704,22 @@ gsd capability remove my-cap --scope project          # Turn the installed overl
 
 ---
 
+### `gsd-tools loop render-hooks`
+Resolve and render the active Capability hooks at a Loop Extension Point. Emits `{ point, activeHooks[], rendered, warnings?, skippedHooks?, context?, phaseDrop?, phaseEchoed?, phaseMore? }`.
+
+| Flag | Description |
+|------|-------------|
+| `<point>` | Loop Extension Point, e.g. `plan:pre` |
+| `--phase <token>` | Bare phase token (`05`, `07.5`). Adds `context: { phase, phaseDir }`, authoritative for task-local phase; omitted token means no `context` key. A token outside the grammar that `loop-hook-dispatch.md` states, or, unless `phase_naming` is `custom`, a token that starts with a number and names another phase once normalized (`5abc` reads as `05a`) (`INVALID_TOKEN`), an unusable `.planning/config.json` or planning directory (`CONFIG_FAULT`), no match, ambiguity, a foreign `project_code` prefix, a match only in an archived milestone, or a directory outside `.planning/phases` omits `context` with a warning and sets the envelope's typed `phaseDrop` code; the phase-argument table in `loop-hook-dispatch.md` says what each code makes a handler receive. |
+| `--phase-dir <dir>` | Optional cross-check against the resolved directory; requires `--phase`. A different directory omits `context` with a warning. Emitted `phaseDir` is always the resolver's. |
+| `--config-dir <path>` | Runtime config directory for surface resolution |
+| `--runtime <r>` | Override the auto-detected runtime so the config directory resolves to that runtime's home (#2003) |
+| `--active-cap <capId>` | Print only `true` or `false`: whether that capability has an active hook at `<point>` |
+| `--after-fingerprint <phaseDir>` | Move `verify:post` steps whose declared artifact already exists in `phaseDir` into `skippedHooks` (#5105) |
+| `--raw` | Raw output mode; every envelope-fetching workflow call site passes it (the `--active-cap` probes print a bare `true`/`false` and do not) |
+
+---
+
 ## Brownfield Commands
 
 ### `/gsd-map-codebase`
@@ -1760,13 +1776,13 @@ Recall prior decisions, patterns, and surprises from MemPalace into `MEMORY-RECA
 
 | Argument | Required | Description |
 |----------|----------|-------------|
-| `phase-slug` | No | Phase slug used to scope the search query (defaults to the active phase from CONTEXT.md) |
+| `phase` | No | Phase number. The recall reads and writes only that phase's directory (default: the current phase) |
 
-**Produces:** `MEMORY-RECALL.md` in the active phase directory (or an "unavailable" stub when MemPalace is unreachable)
+**Produces:** `MEMORY-RECALL.md` in that phase's directory (or an "unavailable" stub when MemPalace is unreachable)
 
 ```bash
 /gsd-mempalace-recall          # Recall for the current phase
-/gsd-mempalace-recall 03-auth  # Recall scoped to a specific phase slug
+/gsd-mempalace-recall 3        # Recall for phase 3
 ```
 
 ---
@@ -1777,6 +1793,7 @@ File a phase artifact (`CONTEXT.md`, `PLAN.md`, or `SUMMARY.md`) verbatim into M
 
 | Argument | Required | Description |
 |----------|----------|-------------|
+| `phase` | No | Phase whose artifact to file (any argument that is not an artifact name, `--ws <name>` or a token that starts with `-`) |
 | `CONTEXT.md\|PLAN.md\|SUMMARY.md` | No | Artifact to capture (defaults to `CONTEXT.md` when called at `discuss:post`) |
 
 **Produces:** A drawer in the appropriate MemPalace room (`decisions`, `planning`, or `milestones`) plus KG facts when `mempalace.mirror_kg: true`

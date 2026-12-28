@@ -215,6 +215,7 @@ const filled = (source, args, phase = '1', { phaseDir = '.', reqIds = 'TBD' } = 
   .replaceAll('<PHASE_DIR from the phase-value block above>', () => phaseDir)
   .replaceAll('${hook.check.query}', 'gap-analysis-plan-post')
   .replaceAll('${ref.command}', 'stubfam stubsub')
+  .replaceAll('${context.phase}', () => phase)
   .replaceAll('<hook.check.predicate as compact one-line JSON>', '{}');
 
 // Only the macOS lane provides zsh.
@@ -505,7 +506,7 @@ describe('#7290: plan-phase reads and writes the named workstream', { skip: posi
   });
 
   test('the API surface path is the file the command writes, under --ws foo', () => {
-    const blocks = fences(read(SPINE)).filter((f) => f.lines.includes('gsd_run intel api-surface ${GSD_WS:+--ws=${GSD_WS##* }}'));
+    const blocks = fences(read('plan-phase/steps/api-surface-regen.md')).filter((f) => f.lines.includes('gsd_run intel api-surface ${GSD_WS:+--ws=${GSD_WS##* }}'));
     assert.equal(blocks.length, 1);
     const dir = createTempDir('gsd-7290-');
     try {
@@ -521,7 +522,7 @@ describe('#7290: plan-phase reads and writes the named workstream', { skip: posi
       const pick = (field) => exec(`node "$TOOLS" init.plan-phase --ws=foo 1 --pick ${field}`, {}).trim();
       const out = exec([
         'gsd_run() { node "$TOOLS" "$@"; }',
-        blocks[0].lines.join('\n'),
+        blocks[0].lines.filter((l) => !SHIM_RE.test(l)).join('\n'),
         "printf '\\036%s' \"$API_SURFACE_PATH\"",
       ].join('\n'), { PROJECT_ROOT: pick('project_root'), STATE_PATH: pick('state_path'), GSD_WS: '--ws foo' });
       const value = out.split('\x1e')[1];
@@ -612,7 +613,8 @@ describe('#7290: plan-phase reads and writes the named workstream', { skip: posi
     assert.equal(fromPlaceholder.length, 9);
     const id = 'X$(touch pwned)';
     for (const fence of fromPlaceholder) {
-      const { calls, pwned } = run(fence.source, '1', { phase: id });
+      // The handler fence: run its no-`context` row, since `context.phase` is token-checked before it is spliced.
+      const { calls, pwned } = run(fence.source.replace('${context.phase}', '${PHASE_NUMBER}'), '1', { phase: id });
       assert.equal(pwned, false, `${fence.rel}: the phase id ran\n${fence.source}`);
       assert.ok(calls.length >= 1, `${fence.rel}: no call ran\n${fence.source}`);
       for (const argv of calls) assert.ok(argv.includes(id), `${fence.rel}: ${argv.join(' ')}`);
@@ -640,6 +642,7 @@ describe('#7290: plan-phase reads and writes the named workstream', { skip: posi
       'find-phase 1',
       'find-phase 1',
       'find-phase 1 --pick plan_count',
+      ...Array(5).fill('init.phase-op 1 --pick phase_number'),
       'init.plan-phase 1',
       'init.plan-phase 1 --skip-prior-verify-commands --pick expected_phase_dir',
       'init.plan-phase 1 --skip-prior-verify-commands --pick phase_dir',
@@ -666,7 +669,7 @@ describe('#7290: plan-phase reads and writes the named workstream', { skip: posi
 
   test('a dispatched ref.command gets the workstream', () => {
     const source = fenceWith('${ref.command}');
-    assert.deepEqual(record(source, '1 --ws foo'), [['stubfam', 'stubsub', '--phase', '1', '--raw', '--ws=foo']]);
+    assert.deepEqual(record(source, '1 --ws foo'), [['stubfam', 'stubsub', '--phase', '1', '--ws=foo', '--raw']]);
     assert.deepEqual(record(source, '1'), [['stubfam', 'stubsub', '--phase', '1', '--raw']]);
   });
 
@@ -676,7 +679,8 @@ describe('#7290: plan-phase reads and writes the named workstream', { skip: posi
       // The same fence renders the plan:pre hooks.
       assert.deepEqual(record(source, args), [
         ['roadmap.get-phase', '--ws=foo', '1', '--pick', 'section'],
-        ['loop', 'render-hooks', 'plan:pre', '--ws=foo', '--raw'],
+        ['init.phase-op', '--ws=foo', '1', '--pick', 'phase_number'],
+        ['loop', 'render-hooks', 'plan:pre', '--raw', '--ws=foo'],
       ], args);
     }
   });

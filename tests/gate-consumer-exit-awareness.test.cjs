@@ -262,14 +262,19 @@ describe('plan-phase decision-coverage-plan gate: a gate that could not run stop
 });
 
 // The Tester Image has no `jq`, so the extracted blocks run against tests/helpers/jq-subset-stub.cjs. It must
-// agree with jq on the two filters the blocks use over the gate handler's JSON (pinned below, 13 documents x 2
-// filters, expected values measured from real jq), refuse any other filter, and keep its known divergences explicit.
+// agree with jq on the filters the blocks use (pinned below: 13 documents x 2 filters over the gate handler's JSON,
+// 5 for `.reason//""`, 5 for `.phase_number // empty`, and one each for `.status`, `.route`, `.next_action` and
+// `.next_command`; expected values measured from real jq, which also runs the `.phase_number // empty` rows
+// where installed, in jq-subset-stub.process.test.cjs), refuse any other filter, and keep its known divergences explicit.
 describe('jq-subset-stub: jq semantics for the filters the extracted blocks use', () => {
   const path = require('node:path');
+  const os = require('node:os');
+  const { isolatedEnv } = require('./helpers/isolated-env.cjs');
   const STUB = path.join(__dirname, 'helpers', 'jq-subset-stub.cjs');
   const PASSED = '(.passed // .data.passed) == true';
   const MESSAGE = '(.message // .data.message // "Decision coverage gate failed.")';
-  const jq = (args, input) => requireExited(runNode([STUB, ...args], { input }), 'jq-subset-stub');
+  const env = () => isolatedEnv({ home: os.tmpdir() });
+  const jq = (args, input) => requireExited(runNode([STUB, ...args], { input, env: env() }), 'jq-subset-stub');
 
   // The pinned matrix: every pair was measured against real jq (1.x) when this was written, so the expected
   // values below ARE jq's. Columns: document, `-e` exit status of PASSED, its stdout, `-r` stdout of MESSAGE.
@@ -312,6 +317,25 @@ describe('jq-subset-stub: jq semantics for the filters the extracted blocks use'
       assert.equal(r.exitCode, 0);
       assert.equal(r.stdout, `${printed}\n`);
     });
+  }
+
+  // #4030: the call sites bind PHASE_NUMBER with `jq -r '.phase_number // empty'`; `// empty` prints nothing
+  // for a null or false field, and the value (a number included) otherwise. Under -e, no output exits 4.
+  const PHASE_NUMBER = '.phase_number // empty';
+  for (const [doc, printed, exitE] of [
+    ['{"phase_number":"05"}', '05\n', 0],
+    ['{"phase_number":0}', '0\n', 0],
+    ['{"phase_number":null}', '', 4],
+    ['{"phase_number":false}', '', 4],
+    ['{}', '', 4],
+  ]) {
+    test(`${doc}: -r PHASE_NUMBER prints ${JSON.stringify(printed)} and exits 0; -er exits ${exitE}`, () => {
+      const r = jq(['-r', PHASE_NUMBER], doc);
+      assert.equal(r.exitCode, 0);
+      assert.equal(r.stdout, printed);
+      assert.equal(jq(['-er', PHASE_NUMBER], doc).exitCode, exitE);
+    });
+
   }
 
   // #7233: the verify-phase-goal status-read fence reads four fields under -r (measured from real jq 1.7.1).

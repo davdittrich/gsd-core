@@ -18,4 +18,6 @@ The user knows: how they imagine it working, what it should look/feel like, what
 The user doesn't know (and shouldn't be asked): codebase patterns (researcher reads the code), technical risks (researcher identifies these), implementation approach (planner figures this out), success metrics (inferred from the work).
 
 Ask about vision and implementation choices. Capture decisions for downstream agents.
+
+When the user references a doc/spec/ADR during an answer, use what you learned to inform subsequent questions. These docs often matter MORE than ROADMAP.md refs: the user wants them followed.
 </philosophy>
