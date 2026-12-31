@@ -34,6 +34,10 @@
  *   list-todos [area]                  Count and enumerate pending todos
  *   list-seeds [status]                List captured seeds (optional status filter)
  *   verify-path-exists <path>          Check file/directory existence
+ *   quick-tasks-task-json --quick-id <id> --quick-modes <set>
+ *                                      Write the quick task's TASK.json when an
+ *                                      annotated hook is scheduled (#6533);
+ *                                      the description is read from stdin.
  *   quick-tasks-migrate                Migrate STATE.md's "Quick Tasks Completed"
  *                                      table onto the canonical schema (#3730).
  *                                      No-op when absent or already canonical.
@@ -254,6 +258,10 @@
  *                                        [--after-fingerprint <phaseDir>] (#5105: skip verify:post
  *                                        steps whose declared artifact already exists in phaseDir)
  *                                        Returns JSON envelope { point, activeHooks, rendered }
+ *                                        [--context quick|quick-legacy|quick-batch-legacy] (#6533, ADR-6178:
+ *                                        filter by executionContexts; default is the phase loop)
+ *                                        [--quick <quick_id> --quick-modes <set>] required with, and only with,
+ *                                        --context quick, which adds the quickContext key (null when no hook)
  *                                        Valid points: discuss:pre/post, plan:pre/post,
  *                                        execute:pre/wave:pre/wave:post/post, verify:pre/post, ship:pre/post
  *                                        --runtime: override the auto-detected runtime (#2003) so the config
@@ -458,6 +466,10 @@ const routeRoadmapCommand = lazyFn('./lib/roadmap-command-router.cjs', 'routeRoa
 // HOST_COMMAND_ROUTERS, not the opt-in capability-registry/`activationKey`
 // path graphify uses.
 const routeQuickBatchCommand = lazyFn('./lib/quick-batch-command-router.cjs', 'routeQuickBatchCommand');
+// #7877: the run context. `--run` and `@run:` load it, and nothing else does.
+const routeRunCommand = lazyFn('./lib/run-command-router.cjs', 'routeRunCommand');
+const readRun = lazyFn('./lib/run-context.cjs', 'readRun');
+const substituteRunRefs = lazyFn('./lib/run-context.cjs', 'substituteRunRefs');
 const routeCapabilityCommand = lazyFn('./lib/capability-command-router.cjs', 'routeCapabilityCommand');
 const agentCommandRouter = lazyModule('./lib/agent-command-router.cjs');
 const routeAgentCommand = lazyFn('./lib/agent-command-router.cjs', 'routeAgentCommand');
@@ -1028,8 +1040,8 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
     smartEntryMod.runSmartEntry(ctx, args, raw);
   }
 
-  function routeCheck({ args, raw, error, ctx }) {
-    routeCheckCommand({ args, raw, ctx });
+  function routeCheck({ args, raw, error, ctx, workstreamContext }) {
+    routeCheckCommand({ args, raw, ctx, runValues: workstreamContext?.run?.record.values });
   }
 
   function routeFindPhase({ args, cwd, raw, error, ctx }) {
@@ -1559,6 +1571,17 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
   function routeVerifyPathExists({ args, cwd, raw, error, ctx }) {
     parseNamedArgsOrExit(args, specFor('verify-path-exists'), error);
     commands.cmdVerifyPathExists(invokingDirCtx(cwd, ctx), args[1], raw);
+  }
+
+  // #6533 (ADR-6178 D3): decide whether this quick task schedules an annotated hook, and write its TASK.json when
+  // it does. The description is read from stdin, and only when the file is written.
+  function routeQuickTasksTaskJson({ args, raw, error, ctx }) {
+    const parsed = parseNamedArgsOrExit(args, specFor('quick-tasks-task-json'), error);
+    loopResolver.cmdQuickTasksTaskJson(ctx, {
+      quickId: parsed['quick-id'],
+      quickModes: parsed['quick-modes'],
+      readDescription: () => fs.readFileSync(0).toString('utf8'),
+    }, raw);
   }
 
   function routeQuickTasksMigrate({ args, cwd, raw, ctx }) {
@@ -2189,11 +2212,17 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
       // rendered-string envelope this path never touches).
       const capId = parsedFlags['cap-id'] || '';
       const point = parsedFlags.point || '';
+      // The context the step runs in, as `loop render-hooks --context` takes it; without the flag, the phase loop.
+      const { context } = parsedFlags;
+      if (typeof context === 'string' && !loopResolver.RENDER_CONTEXT_VALUES.includes(context)) {
+        error(`--context must be one of ${loopResolver.RENDER_CONTEXT_VALUES.join(', ')} (got ${JSON.stringify(context)}); the phase context is the absence of --context`, ERROR_REASON.USAGE);
+        return;
+      }
       let trait = false;
       if (capId && point) {
         try {
           const { resolveActiveHooksForPoint } = loopResolver;
-          const { activeHooks } = resolveActiveHooksForPoint(ctx, point);
+          const { activeHooks } = resolveActiveHooksForPoint(ctx, point, typeof context === 'string' ? { context } : {});
           trait = activeHooks.some((h) => h && h.capId === capId && h.supportsReviewerLanes === true);
         } catch (e) {
           process.stderr.write(`Warning: reviewer-lane trait resolution failed for --cap-id ${capId} --point ${point}: ${printableArg(e && e.message ? e.message : String(e))} — treating as not enabled.\n`);
@@ -2210,7 +2239,7 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
       // indefinitely on a TTY EOF the caller never sends.
       let stdinPaths = '';
       if (!process.stdin.isTTY) {
-        try { stdinPaths = fsx.readFileSync(0, 'utf8'); } catch { stdinPaths = ''; }
+        try { stdinPaths = fsx.readFileSync(0).toString('utf8'); } catch { stdinPaths = ''; }
       }
       const paths = stdinPaths.split('\n').map((s) => s.trim()).filter(Boolean);
 
@@ -4315,6 +4344,7 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
           const scaffoldOptions = {
             phase: scaffoldParsed.phase,
             name: scaffoldParsed.name,
+            gitkeep: scaffoldParsed.gitkeep,
           };
           commands.cmdScaffold(ctx, scaffoldType, scaffoldOptions, raw);
   }
@@ -4337,6 +4367,10 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
               activeCap: loopValue('active-cap'),
               runtime: loopValue('runtime'),
               afterFingerprint: loopValue('after-fingerprint'),
+              // #6533 (ADR-6178 D1, D3): the render's context and, with --context quick, the quick task.
+              context: loopValue('context'),
+              quick: loopValue('quick'),
+              quickModes: loopValue('quick-modes'),
             });
           } else {
             error(
@@ -5727,9 +5761,11 @@ const HOST_COMMAND_ROUTERS = {
     'list-seeds': routeListSeeds,
     'verify-path-exists': routeVerifyPathExists,
     'quick-tasks-append': routeQuickTasksAppend,
+    'quick-tasks-task-json': routeQuickTasksTaskJson,
     'quick-tasks-migrate': routeQuickTasksMigrate,
     // #3676 (Phase 4, epic #3344): quick-batch coordination verbs.
     'quick-batch': routeQuickBatchCommand,
+    run: routeRunCommand,
     'normalize-test-command': routeNormalizeTestCommand,
     'resolve-package-manager': routeResolvePackageManager,
     'dispatch-should-flatten': routeDispatchShouldFlatten,
@@ -6112,7 +6148,7 @@ function runWithTimeout(argv) {
 // this string and HOST_COMMAND_ROUTERS/SKIP_ROOT_RESOLUTION are three
 // independently hand-maintained sites and nothing previously caught them
 // drifting apart when a query command was added to only one or two.
-const TOP_LEVEL_USAGE = 'Usage: gsd-tools <command> [args] [--raw] [--pick <field>] [--cwd <path>] [--project-dir <path>] [--ws <name>] [--json-errors] [--exit-contract=<v>]\n' +
+const TOP_LEVEL_USAGE = 'Usage: gsd-tools <command> [args] [--raw] [--pick <field>] [--cwd <path>] [--project-dir <path>] [--ws <name>] [--run <id>] [--json-errors] [--exit-contract=<v>]\n' +
   'The config-ensure-section, config-set-model-profile and migrate-config commands reject --pick and --default.\n' +
   'Commands: agent, agent-skills, assumption-delta, audit-open, audit-uat, check, check-commit, commit, commit-docs-guard, commit-to-subrepo, pr-subrepo, project-context, ' +
   'config-ensure-section, config-get, config-new-project, config-path, config-save-defaults, config-set, migrate-config, normalize-test-command, resolve-package-manager, ' +
@@ -6120,7 +6156,7 @@ const TOP_LEVEL_USAGE = 'Usage: gsd-tools <command> [args] [--raw] [--pick <fiel
   'from-gsd2, frontmatter, gap-analysis, generate-claude-md, generate-claude-profile, ' +
   'generate-dev-preferences, generate-slug, graphify, history-digest, ingest-docs, init, intel, lane-evidence-clear, lane-evidence-persist, lane-evidence-read, ' +
   'capability, classify-confidence, git, learnings, list-seeds, list-todos, loop, milestone, package-legitimacy, phase, phase-plan-index, phases, planning, profile-questionnaire, ' +
-  'profile-sample, progress, project-instruction-file, prompt-budget, quick-batch, quick-tasks-append, quick-tasks-migrate, requirements, research-plan, research-store, resolve-granularity, resolve-model, restore-custom-files, roadmap, runtime-identity, scaffold, smart-entry, state, ' +
+  'profile-sample, progress, project-instruction-file, prompt-budget, quick-batch, quick-tasks-append, quick-tasks-migrate, quick-tasks-task-json, requirements, research-plan, research-store, resolve-granularity, resolve-model, restore-custom-files, roadmap, run, runtime-identity, scaffold, smart-entry, state, ' +
   'config-set-model-profile, dispatch-capacity, dispatch-isolation, dispatch-should-flatten, inspect-dispatch-isolation, record-dispatch-isolation, estimate-calibrate, estimate-calibration, estimate-check, resolve-agent, resolve-dispatch-type, ' +
   'resolve-execution, review, review-lane, review-scope, select-revert-commits, skill-manifest, skills-root, stamp-codebase-map, state-snapshot, stats, summary-extract, teams-status, todo, uat, update-context, verification, websearch, windows, ' +
   'task, template, user-story, validate, verify, verify-path-exists, verify-summary, eval, workstream, worktree\n\n' +
@@ -6130,11 +6166,43 @@ const TOP_LEVEL_USAGE = 'Usage: gsd-tools <command> [args] [--raw] [--pick <fiel
   '  --cwd <path>       Override working directory for project-root resolution\n' +
   '  --project-dir <path>  Explicit project root; skips the ancestor walk-up entirely (must already contain .planning/)\n' +
   '  --ws <name>        Override active workstream (or set GSD_WORKSTREAM)\n' +
+  '  --run <id>         Act on the workstream of a run, and replace @run:<key> in the arguments with its values\n' +
   '  --json-errors      Emit structured JSON error objects on stderr (or set GSD_JSON_ERRORS=1)\n' +
   '  --exit-contract=<v>  Exit-code contract version: v1 (default) or v2 (or set GSD_EXIT_CONTRACT)\n\n' +
   'For command-specific argument requirements, invoke the command without args ' +
   '(e.g. `gsd-tools phase add`) — the resulting error lists what is required.\n\n' +
   'The verbs that run a command of the caller, or that install executable code, run only through `gsd_exec`; see `gsd_exec --help`.';
+
+/**
+ * #7877 (ADR-7874 D3): takes `--run <id>` out of the arguments of a verb. For the family `run` the id is returned
+ * as `own`: its verbs report a missing record themselves, and take no `@run:` in their arguments.
+ */
+function takeRunFlag(args) {
+  let verbAt = 0;
+  while (verbAt < args.length && (args[verbAt] === 'query' || isFlagToken(args[verbAt]))) {
+    verbAt += GLOBAL_FLAGS.valueFlags.includes(args[verbAt].slice(2)) && isFlagToken(args[verbAt]) ? 2 : 1;
+  }
+  const family = String(args[verbAt]).split('.')[0] === 'run';
+  const rest = [];
+  let id = null;
+  for (let i = 0; i < args.length; i++) {
+    // eslint-disable-next-line local/named-args-spec-from-registry -- #7877: a global flag, declared in GLOBAL_FLAGS (src/cli-surface.cts)
+    const eq = args[i].startsWith('--run=');
+    // eslint-disable-next-line local/named-args-spec-from-registry -- #7877: the same flag
+    if (args[i] !== '--run' && !eq) {
+      rest.push(args[i]);
+      // The value of `run set --value` is the user's own text.
+      // eslint-disable-next-line local/named-args-spec-from-registry -- #7877: declared as verbatim in src/cli-surface.cts
+      if (family && args[i] === '--value' && i + 1 < args.length) rest.push(args[++i]);
+      continue;
+    }
+    const value = eq ? args[i].slice('--run='.length) : args[++i];
+    if (!value || value.startsWith('--')) error('Missing value for --run', ERROR_REASON.FLAG_NEEDS_VALUE);
+    if (id !== null) error('--run is given more than one time', ERROR_REASON.FLAG_CONFLICT);
+    id = value;
+  }
+  return family ? { args: rest, id: null, own: id } : { args: rest, id, own: null };
+}
 
 // ─── Launchers (#7875, ADR-7874 D7) ───────────────────────────────────────────
 
@@ -6552,9 +6620,27 @@ function main(commandStartedAt = Date.now(), launcher = 'gsd_run') {
       error(err.message || String(err));
     }
   };
+  // #7877: before --ws, so that `--run` never reaches a handler's own parser.
+  const runFlag = takeRunFlag(args);
+  args = runFlag.args;
   // --ws and GSD_WORKSTREAM are taken here. The stored pointer is read below, when the command goes on (#7975).
   readWorkstream(args, () => null);
   args = workstreamContext.args;
+
+  // #7877: the record of the run gives the workstream. The environment and the stored pointer are not read.
+  let loadedRun = null;
+  if (runFlag.id !== null) {
+    const found = readRun(ctx, runFlag.id);
+    if (!found.ok) error(found.message, found.reason);
+    loadedRun = found.value;
+    const ws = loadedRun.record.workstream;
+    if (workstreamContext.source === 'cli' && workstreamContext.ws !== ws) {
+      error(`--ws "${workstreamContext.ws}" is not the workstream of the run ${runFlag.id}`, ERROR_REASON.FLAG_CONFLICT);
+    }
+    if (ws === null) delete process.env.GSD_WORKSTREAM;
+    else process.env.GSD_WORKSTREAM = ws;
+    workstreamContext = { ...workstreamContext, ws, source: 'run', run: loadedRun };
+  }
 
   // Every --raw is global and idempotent. The tail after `--` was split off above, so it is not read.
   let raw = false;
@@ -6678,6 +6764,13 @@ function main(commandStartedAt = Date.now(), launcher = 'gsd_run') {
   // #4863: the verb's own parser sees `--` and its tail unchanged; no global-flag scan runs after this.
   args.push(...passthrough);
 
+  // #7877: one pass over the typed arguments, before anything reads a path out of them.
+  if (loadedRun !== null) {
+    const replaced = substituteRunRefs(ctx, loadedRun, args);
+    if (!replaced.ok) error(replaced.message, replaced.reason);
+    args = replaced.value;
+  }
+
   // #7875: before any dispatch, so a refused verb runs nothing.
   refuseWrongLauncher(launcher, args);
 
@@ -6697,7 +6790,8 @@ function main(commandStartedAt = Date.now(), launcher = 'gsd_run') {
   // payloads (io.cjs output() writes these for JSON > 50KB) are not
   // themselves JSON text, so resolving late would make every large result a
   // false "output was not JSON" (negative space N8).
-  const runIt = () => runCommand(command, args, cwd, raw, defaultValue, originalCommand, workstreamContext, invokingDir, ctx, commandStartedAt);
+  const commandContext = runFlag.own === null ? workstreamContext : { ...workstreamContext, runId: runFlag.own };
+  const runIt = () => runCommand(command, args, cwd, raw, defaultValue, originalCommand, commandContext, invokingDir, ctx, commandStartedAt);
 
   if (pickField) {
     return afterMaybe(captureTranslatingVerificationStatus(runIt), (captured) => {
@@ -6721,7 +6815,7 @@ function main(commandStartedAt = Date.now(), launcher = 'gsd_run') {
       // above already exited non-zero, so reaching here means the field EXISTS
       // and this is its real value (including `0` and `false`, #3365).
       const result = formatPickedValue(value);
-      fs.writeSync(1, result);
+      writeStdout(result);
     });
   }
 
@@ -6731,8 +6825,17 @@ function main(commandStartedAt = Date.now(), launcher = 'gsd_run') {
   // every workflow to have a bash-specific `if [[ "$INIT" == @file:* ]]` check
   // that breaks on PowerShell and other non-bash shells.
   return afterMaybe(captureTranslatingVerificationStatus(runIt), (captured) => {
-    fs.writeSync(1, resolveAtFileOutput(captured));
+    writeStdout(resolveAtFileOutput(captured));
   });
+}
+
+// A reader that closed the pipe (`| head -1`) has what it wanted: end quietly, as command line tools do.
+function writeStdout(text) {
+  try {
+    fs.writeSync(1, text);
+  } catch (err) {
+    if (err.code !== 'EPIPE') throw err;
+  }
 }
 
 // captureStdoutSyncWrites and resolveAtFileOutput moved to src/io.cts

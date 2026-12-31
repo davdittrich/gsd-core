@@ -664,6 +664,8 @@ CRUD for phases in ROADMAP.md — add, insert, remove, or edit phases with a sin
 /gsd-phase --edit 5 --force         # Edit phase 5 even if in-progress or completed
 ```
 
+**Refused arguments (#7877).** Add, insert, edit and remove stop before they change anything when an argument is not valid. Examples are an unknown flag such as `--froce`, a second word after a phase number, and a missing description. `--ws <name>` can stand in each position. The message holds the usage line.
+
 ---
 
 ### `/gsd-mvp-phase`
@@ -691,6 +693,8 @@ Guided MVP planning for a phase — prompts for a user story, runs SPIDR splitti
 /gsd-mvp-phase 2.1                  # MVP planning for a decimal phase
 /gsd-mvp-phase 3 --force            # Convert phase 3 even if in-progress
 ```
+
+The command refuses a phase that has plans or is complete, unless you give `--force` (#6914). It also refuses an unknown flag and a second word after the phase number (#7877).
 
 ---
 
@@ -1098,6 +1102,8 @@ Granular flags are composable: `--discuss --research --validate` is equivalent t
 /gsd-quick status my-task-slug      # Show status of a quick task
 /gsd-quick resume my-task-slug      # Resume a quick task
 ```
+
+The executor names every commit of the task `<type>(quick-<quick_id>): <description>`. An installed capability can run hooks inside the task, and a blocking gate that fails stops it with a report. For a task that scheduled such hooks, `status` notes that `resume` does not evaluate them again. See [Capability hooks in quick tasks](how-to/handle-quick-and-fast-tasks.md#capability-hooks-in-quick-tasks).
 
 ### `/gsd-quick-batch`
 
@@ -2215,6 +2221,8 @@ Capture ideas, tasks, notes, and seeds to their appropriate destination. Default
 /gsd-capture --list-seeds                          # Audit all captured seeds
 /gsd-capture --list-seeds dormant                  # Filter seeds by status
 ```
+
+`--backlog` without a description stops with an error and creates nothing (#7705).
 
 ---
 

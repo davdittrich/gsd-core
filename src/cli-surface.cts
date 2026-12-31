@@ -83,14 +83,14 @@ function deepFreeze<T>(value: T): T {
 
 /**
  * What `main()` consumes before dispatch (gsd-tools.cjs 5459-5680): `--cwd`,
- * `--project-dir`, `--ws` (the three also in `=`-form), `--pick`, `--default`, `--raw`,
+ * `--project-dir`, `--ws`, `--run` (the four also in `=`-form), `--pick`, `--default`, `--raw`,
  * `--json-errors`, and the `=`-form-only `--exit-contract`. Help tokens are
  * honored at any position; `--version`/`-v` are always rejected.
  */
 export const GLOBAL_FLAGS: GlobalFlags = deepFreeze({
-  valueFlags: ['cwd', 'default', 'pick', 'project-dir', 'ws'],
+  valueFlags: ['cwd', 'default', 'pick', 'project-dir', 'run', 'ws'],
   booleanFlags: ['json-errors', 'raw'],
-  eqFlags: ['cwd', 'exit-contract', 'project-dir', 'ws'],
+  eqFlags: ['cwd', 'exit-contract', 'project-dir', 'run', 'ws'],
   helpTokens: ['-h', '--help', '-?', '--h', '--usage'],
   rejectedTokens: ['--version', '-v'],
 });
@@ -324,6 +324,13 @@ const DECLARED_VERBS: Record<string, VerbSpec> = {
     freePositionals: true,
     valueFlags: ['directory', 'quick-id', 'slug', 'status', 'task'],
   },
+  // #6533 (ADR-6178 D3): the description arrives on stdin, never on argv.
+  'quick-tasks-task-json': {
+    ...RUN,
+    positionals: 1,
+    valueFlags: ['quick-id', 'quick-modes'],
+    requiredFlags: ['quick-id', 'quick-modes'],
+  },
   'quick-tasks-migrate': { ...RUN, positionals: 1 },
   'normalize-test-command': { ...RUN, positionals: 2 },
   'resolve-package-manager': { ...RUN, positionals: 2 },
@@ -409,15 +416,16 @@ const DECLARED_VERBS: Record<string, VerbSpec> = {
   },
   'todo.match-phase': { ...RUN, positionals: 3 },
   // `--phase` is value; `--name` swallows the words up to the next flag.
-  scaffold: { ...RUN, positionals: 2, valueFlags: ['phase'], multiwordFlags: ['name'] },
+  scaffold: { ...RUN, positionals: 2, booleanFlags: ['gitkeep'], valueFlags: ['phase'], multiwordFlags: ['name'] },
+  // #6533 (ADR-6178 D1, D3): `context`, `quick` and `quick-modes` get the same treatment as the other value flags.
   'loop.render-hooks': {
     ...RUN,
     positionals: 3,
-    valueFlags: ['active-cap', 'after-fingerprint', 'config-dir', 'runtime'],
-    eqFlags: ['active-cap', 'after-fingerprint', 'config-dir', 'runtime'],
-    nonEmptyFlags: ['active-cap', 'after-fingerprint', 'config-dir', 'runtime'],
+    valueFlags: ['active-cap', 'after-fingerprint', 'config-dir', 'context', 'quick', 'quick-modes', 'runtime'],
+    eqFlags: ['active-cap', 'after-fingerprint', 'config-dir', 'context', 'quick', 'quick-modes', 'runtime'],
+    nonEmptyFlags: ['active-cap', 'after-fingerprint', 'config-dir', 'context', 'quick', 'quick-modes', 'runtime'],
     // Only the `=` form was ever trimmed; a space-form value reaches the handler as typed.
-    trimEqFlags: ['active-cap', 'after-fingerprint', 'config-dir', 'runtime'],
+    trimEqFlags: ['active-cap', 'after-fingerprint', 'config-dir', 'context', 'quick', 'quick-modes', 'runtime'],
   },
   // `--json` is accepted and ignored: the index is JSON either way and callers pass it.
   'phase-plan-index': { ...RUN, positionals: 2, booleanFlags: JSON_FLAG },
@@ -568,7 +576,10 @@ const DECLARED_VERBS: Record<string, VerbSpec> = {
   'review-lane.dispatch-step': {
     ...RUN,
     positionals: 2,
-    valueFlags: [...RUN_LANE_COMMON, 'base-sha', 'cap-id', 'depth', 'explicit', 'point'],
+    valueFlags: [...RUN_LANE_COMMON, 'base-sha', 'cap-id', 'context', 'depth', 'explicit', 'point'],
+    eqFlags: ['context'],
+    // An empty context is a caller bug, never the phase loop's default.
+    nonEmptyFlags: ['context'],
   },
   // Tokens after a literal `--` are candidate flags, matched against lane descriptors.
   'review-lane.explicit-from-argv': {
@@ -953,6 +964,15 @@ const DECLARED_VERBS: Record<string, VerbSpec> = {
     passthroughAfter: '--',
   }),
 
+  // The run context (#7877). The words after `--` of `run start` are the user's own text, as is --value.
+  // `--run` of these verbs is the global flag.
+  'run.start': { ...RUN, positionals: 3, interleavedPositionals: true, booleanFlags: ['stdin'], passthroughAfter: '--' },
+  'run.get': { ...RUN, positionals: 3, interleavedPositionals: true },
+  'run.set': noWord({ ...RUN, booleanFlags: ['stdin'], valueFlags: ['key', 'value'], verbatimFlags: ['value'] }),
+  'run.resume-command': noWord({ ...RUN }),
+  'run.list': noWord({ ...RUN }),
+  'run.end': noWord({ ...RUN }),
+
   // claude-orchestration. --agent-sdk-version is accepted and unused.
   'claude-orchestration.detect-backend': noWord({
     ...RUN,
@@ -1001,6 +1021,7 @@ const DECLARED_VERBS: Record<string, VerbSpec> = {
     unknownFlagMessage: 'unknown argument: {flag}',
   }),
   'check.gap-analysis-plan-post': gateVerb(RUN),
+  'check.phase-not-started': gateVerb({ ...RUN, booleanFlags: ['force'] }),
   'check.predicate': noWord({ ...EXEC, ...lastWins(['predicate', 'phase-dir', 'phase-number', 'phase-req-ids']) }),
   'check.prohibition-enforcement': gateVerb({ ...EXEC, valueFlags: ['json'], ...valueIfGiven(['json']) }),
   'check.tdd-red-evidence': gateVerb(RUN),
@@ -1248,7 +1269,7 @@ for (const verb of [
   'quick-batch.resume', 'quick-batch.spawn-plan', 'quick-batch.update', 'quick-batch.verification-routing',
   'refactor.accept', 'refactor.decline', 'refactor.evaluate', 'refactor.status',
   'check.api-coverage-verify-pre', 'check.auto-mode', 'check.decision-coverage-plan',
-  'check.decision-coverage-verify', 'check.decision-format', 'check.gap-analysis-plan-post', 'check.predicate',
+  'check.decision-coverage-verify', 'check.decision-format', 'check.gap-analysis-plan-post', 'check.phase-not-started', 'check.predicate',
   'check.tdd-red-evidence', 'check.tdd-review-checkpoint', 'check.ui-plan-gate', 'check.ui-safety-gate',
   'check.verify-codebase-drift', 'check.verify-command-paths', 'check.verify-context-drift',
   'check.verify-failure-directions', 'check.verify-schema-drift',
@@ -1284,6 +1305,7 @@ const NEEDS: Record<string, string[][]> = {
   'check.api-coverage-verify-pre': [ONE],
   'check.evaluation-scope': [['phase', 'phase-dir', 'plan', 'quick']],
   'check.gap-analysis-plan-post': [ONE],
+  'check.phase-not-started': [ONE],
   'check.predicate': [['predicate']],
   'check.prohibition-enforcement': [['<1>', 'json']],
   'check.tdd-red-evidence': [ONE],
@@ -1371,6 +1393,7 @@ const NEEDS: Record<string, string[][]> = {
   'roadmap.annotate-dependencies': [ONE],
   'roadmap.update-plan-progress': [ONE],
   'run-with-timeout': [['<2>']],
+  'run.start': [ONE],
   scaffold: [ONE],
   'select-revert-commits': [['phase', 'plan']],
   'skills-root': [ONE],
@@ -1580,7 +1603,8 @@ export const WORKSTREAM_DEPENDENT: readonly string[] = deepFreeze([
   'capability.disable', 'capability.enable', 'capability.install', 'capability.list', 'capability.set',
   'capability.state', 'capability.update', 'check-commit', 'check.api-coverage-verify-pre', 'check.auto-mode',
   'check.decision-coverage-plan', 'check.decision-coverage-verify', 'check.decision-format',
-  'check.evaluation-scope', 'check.gap-analysis-plan-post', 'check.tdd-review-checkpoint', 'check.ui-plan-gate',
+  'check.evaluation-scope', 'check.gap-analysis-plan-post', 'check.phase-not-started', 'check.tdd-review-checkpoint',
+  'check.ui-plan-gate',
   'check.ui-safety-gate', 'check.verify-codebase-drift', 'check.verify-command-paths', 'check.verify-context-drift',
   'check.verify-failure-directions', 'check.verify-schema-drift', 'claude-orchestration.detect-backend',
   'claude-orchestration.emit-workflow', 'claude-orchestration.resolve-wave-dispatch', 'commit', 'commit-to-subrepo',
@@ -1601,7 +1625,7 @@ export const WORKSTREAM_DEPENDENT: readonly string[] = deepFreeze([
   'phase.list-plans', 'phase.mvp-mode', 'phase.next-decimal', 'phase.remove', 'phase.tdd-applicable',
   'phase.uat-passed', 'phases.clear', 'phases.list', 'planning.inspect', 'pr-subrepo', 'progress.bar',
   'quick-batch.complete', 'quick-batch.create', 'quick-batch.resume', 'quick-batch.update', 'quick-tasks-append',
-  'quick-tasks-migrate', 'refactor.accept', 'refactor.decline', 'refactor.evaluate', 'refactor.status',
+  'quick-tasks-migrate', 'quick-tasks-task-json', 'refactor.accept', 'refactor.decline', 'refactor.evaluate', 'refactor.status',
   'requirements.mark-complete', 'requirements.revert-phase', 'resolve-agent', 'resolve-dispatch-type',
   'resolve-execution', 'resolve-granularity', 'resolve-model', 'review-lane.availability',
   'review-lane.dispatch-step', 'review-lane.explicit-from-argv', 'review-lane.flags', 'review-lane.invoke',
@@ -1635,6 +1659,8 @@ export const WORKSTREAM_INDEPENDENT: readonly string[] = deepFreeze([
   'quick-batch.merge-routing', 'quick-batch.parse-args', 'quick-batch.spawn-plan',
   'quick-batch.verification-routing', 'record-dispatch-isolation', 'requirements.ready-ids', 'research-plan',
   'research-store.get', 'research-store.put', 'resolve-package-manager', 'restore-custom-files',
+  // The workstream of a run comes from its argument text and its record (#7877).
+  'run.end', 'run.get', 'run.list', 'run.resume-command', 'run.set', 'run.start',
   'review-scope.append', 'review-scope.carry', 'review-scope.select', 'review.archive-pass', 'run-with-timeout',
   'runtime-identity', 'scan-sessions', 'select-revert-commits', 'skill-manifest', 'skills-root', 'state.sessions',
   'summary-extract', 'task.is-behavior-adding', 'task.resolve-content', 'template.select', 'todo.complete',

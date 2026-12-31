@@ -8,12 +8,14 @@
       "pick": "value",
       "project-dir": "value",
       "raw": "boolean",
+      "run": "value",
       "ws": "value"
     },
     "eq": [
       "cwd",
       "exit-contract",
       "project-dir",
+      "run",
       "ws"
     ],
     "help": [
@@ -547,6 +549,25 @@
       "aliases": [],
       "positionals": 4,
       "flags": {},
+      "required": [],
+      "needs": [
+        [
+          "<1>"
+        ]
+      ],
+      "workstreamScoped": true,
+      "interleavedPositionals": true,
+      "ignored": [
+        "json"
+      ]
+    },
+    {
+      "verb": "check.phase-not-started",
+      "aliases": [],
+      "positionals": 4,
+      "flags": {
+        "force": "boolean"
+      },
       "required": [],
       "needs": [
         [
@@ -2479,6 +2500,9 @@
         "active-cap": "value",
         "after-fingerprint": "value",
         "config-dir": "value",
+        "context": "value",
+        "quick": "value",
+        "quick-modes": "value",
         "runtime": "value"
       },
       "required": [],
@@ -2492,12 +2516,18 @@
         "active-cap",
         "after-fingerprint",
         "config-dir",
+        "context",
+        "quick",
+        "quick-modes",
         "runtime"
       ],
       "nonEmpty": [
         "active-cap",
         "after-fingerprint",
         "config-dir",
+        "context",
+        "quick",
+        "quick-modes",
         "runtime"
       ]
     },
@@ -3497,6 +3527,28 @@
       "workstreamScoped": true
     },
     {
+      "verb": "quick-tasks-task-json",
+      "aliases": [],
+      "positionals": 1,
+      "flags": {
+        "quick-id": "value",
+        "quick-modes": "value"
+      },
+      "required": [
+        "quick-id",
+        "quick-modes"
+      ],
+      "needs": [
+        [
+          "quick-id"
+        ],
+        [
+          "quick-modes"
+        ]
+      ],
+      "workstreamScoped": true
+    },
+    {
       "verb": "record-dispatch-isolation",
       "aliases": [],
       "positionals": 1,
@@ -3938,6 +3990,7 @@
       "flags": {
         "base-sha": "value",
         "cap-id": "value",
+        "context": "value",
         "depth": "value",
         "explicit": "value",
         "point": "value",
@@ -3947,7 +4000,13 @@
       },
       "required": [],
       "needs": [],
-      "workstreamScoped": true
+      "workstreamScoped": true,
+      "eq": [
+        "context"
+      ],
+      "nonEmpty": [
+        "context"
+      ]
     },
     {
       "verb": "review-lane.explicit-from-argv",
@@ -4311,6 +4370,80 @@
       "workstreamScoped": false
     },
     {
+      "verb": "run.end",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "needs": [],
+      "workstreamScoped": false,
+      "interleavedPositionals": true
+    },
+    {
+      "verb": "run.get",
+      "aliases": [],
+      "positionals": 3,
+      "flags": {},
+      "required": [],
+      "needs": [],
+      "workstreamScoped": false,
+      "interleavedPositionals": true
+    },
+    {
+      "verb": "run.list",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "needs": [],
+      "workstreamScoped": false,
+      "interleavedPositionals": true
+    },
+    {
+      "verb": "run.resume-command",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "needs": [],
+      "workstreamScoped": false,
+      "interleavedPositionals": true
+    },
+    {
+      "verb": "run.set",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "key": "value",
+        "stdin": "boolean",
+        "value": "value"
+      },
+      "required": [],
+      "needs": [],
+      "workstreamScoped": false,
+      "interleavedPositionals": true,
+      "verbatim": [
+        "value"
+      ]
+    },
+    {
+      "verb": "run.start",
+      "aliases": [],
+      "positionals": 3,
+      "flags": {
+        "stdin": "boolean"
+      },
+      "required": [],
+      "needs": [
+        [
+          "<1>"
+        ]
+      ],
+      "workstreamScoped": false,
+      "interleavedPositionals": true,
+      "passthroughAfter": "--"
+    },
+    {
       "verb": "runtime-identity",
       "aliases": [],
       "positionals": 1,
@@ -4324,6 +4457,7 @@
       "aliases": [],
       "positionals": 2,
       "flags": {
+        "gitkeep": "boolean",
         "name": "multiword",
         "phase": "value"
       },
